@@ -1,81 +1,326 @@
-import { getSettings, saveSettings } from "./src/storage.js";
+import { getSettings, saveSettings, resetCategories } from "./src/settings.js";
+import { DEFAULT_CATEGORIES, CATEGORY_PALETTE } from "./src/categories.js";
+import { OPENAI_MODELS, ANTHROPIC_MODELS } from "./src/aiClient.js";
+import { loadModel, loadStats, forgetEverything } from "./src/learning.js";
 import { BUILD_ID } from "./src/buildId.js";
-import { getProcessedEmailIds, clearProcessedEmailIds } from "./src/processedIds.js";
 
-const form = document.getElementById("settings-form");
-const providerSelect = document.getElementById("provider");
-const openaiApiKeyInput = document.getElementById("openai-api-key");
-const openaiModelSelect = document.getElementById("openai-model");
-const anthropicApiKeyInput = document.getElementById("anthropic-api-key");
-const anthropicModelSelect = document.getElementById("anthropic-model");
-const anthropicWorkspaceIdInput = document.getElementById("anthropic-workspace-id");
-const status = document.getElementById("status");
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
 
-const staleWorkerBanner = document.getElementById("stale-worker");
-const resetButton = document.getElementById("reset-tracking");
+// Typical tokens per email sent to the AI with the batched prompt: the
+// email itself plus its share of the category list, and a short answer.
+// Measured with eval/llmEval.mjs on real batches.
+const TOKENS_IN_PER_EMAIL = 110;
+const TOKENS_OUT_PER_EMAIL = 8;
 
-// This page is read from disk every time it opens; the background service
-// worker is not. When they disagree, changes made here silently have no
-// effect on labeling, which looks exactly like the fix not working.
-function checkWorkerIsCurrent() {
-  chrome.runtime.sendMessage({ type: "GET_BUILD_ID" }, (response) => {
-    // A worker too old to know this message type answers nothing, which
-    // sets lastError — that is itself the stale signal.
-    const workerBuild = chrome.runtime.lastError ? null : response?.buildId;
-    if (workerBuild === BUILD_ID) return;
+let settings;
 
-    staleWorkerBanner.hidden = false;
-    staleWorkerBanner.textContent =
-      `The background worker is running older code (${workerBuild || "pre-2026-08-27.6"}) ` +
-      `than this page (${BUILD_ID}), so changes saved here will not affect labeling. ` +
-      `Open chrome://extensions and click Reload on Gmail Group, then reopen Settings.`;
+// ------------------------------------------------------------------ helpers
+
+let toastTimer;
+function toast(text = "Saved") {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 1400);
+}
+
+async function save(partial, quiet = false) {
+  Object.assign(settings, partial);
+  await saveSettings(partial);
+  // An old "add your key" message is about the old settings.
+  await chrome.storage.local.remove("jobStatus");
+  if (!quiet) toast();
+}
+
+function confirmDialog(title, body, okLabel = "Continue") {
+  $("confirm-title").textContent = title;
+  $("confirm-body").textContent = body;
+  $("confirm-ok").textContent = okLabel;
+  const dialog = $("confirm");
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
   });
 }
-const resetStatus = document.getElementById("reset-status");
 
-async function load() {
-  const settings = await getSettings();
-  providerSelect.value = settings.provider;
-  openaiApiKeyInput.value = settings.openaiApiKey || "";
-  openaiModelSelect.value = settings.openaiModel;
-  anthropicApiKeyInput.value = settings.anthropicApiKey || "";
-  anthropicModelSelect.value = settings.anthropicModel;
-  anthropicWorkspaceIdInput.value = settings.anthropicWorkspaceId || "";
-  await refreshResetStatus();
+function money(x) {
+  if (x < 0.01) return "under 1¢";
+  if (x < 1) return `${Math.round(x * 100)}¢`;
+  return `$${x.toFixed(2)}`;
 }
 
-async function refreshResetStatus() {
-  const ids = await getProcessedEmailIds();
-  resetStatus.textContent = `Currently tracking ${ids.size} email(s) as already grouped.`;
+// ---------------------------------------------------------------------- tabs
+
+for (const tab of document.querySelectorAll(".tabs button")) {
+  tab.onclick = () => {
+    for (const t of document.querySelectorAll(".tabs button")) t.setAttribute("aria-selected", String(t === tab));
+    for (const p of document.querySelectorAll(".panel")) p.hidden = p.dataset.panel !== tab.dataset.tab;
+    if (tab.dataset.tab === "learning") renderLearning();
+  };
 }
 
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  await saveSettings({
-    provider: providerSelect.value,
-    openaiApiKey: openaiApiKeyInput.value.trim(),
-    openaiModel: openaiModelSelect.value,
-    anthropicApiKey: anthropicApiKeyInput.value.trim(),
-    anthropicModel: anthropicModelSelect.value,
-    anthropicWorkspaceId: anthropicWorkspaceIdInput.value.trim(),
+// ------------------------------------------------------------------------ AI
+
+function currentModels() {
+  return settings.provider === "anthropic" ? ANTHROPIC_MODELS : OPENAI_MODELS;
+}
+
+function currentModelId() {
+  return settings.provider === "anthropic" ? settings.anthropicModel : settings.openaiModel;
+}
+
+function costPer1000(model) {
+  const [inPrice, outPrice] = model.price;
+  return (1000 * (TOKENS_IN_PER_EMAIL * inPrice + TOKENS_OUT_PER_EMAIL * outPrice)) / 1e6;
+}
+
+function renderAi() {
+  for (const b of document.querySelectorAll("#provider-seg button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.provider === settings.provider));
+  }
+
+  const models = currentModels();
+  const cheapest = Math.min(...models.map(costPer1000));
+  $("models").replaceChildren(
+    ...models.map((m) => {
+      const input = el("input", { type: "radio", name: "model", value: m.id, checked: m.id === currentModelId() });
+      const name = el("span", { className: "m-name", textContent: m.name });
+      if (costPer1000(m) === cheapest) name.append(el("span", { className: "badge", textContent: "Best value" }));
+      const meta = el("span", { className: "m-meta" },
+        `$${m.price[0]} in · $${m.price[1]} out`, el("br"),
+        el("span", { className: "muted", textContent: `≈ ${money(costPer1000(m))} per 1,000 emails` }));
+      const row = el("label", { className: `model${input.checked ? " selected" : ""}` }, input, name, meta);
+      input.onchange = () => {
+        save(settings.provider === "anthropic" ? { anthropicModel: m.id } : { openaiModel: m.id });
+        renderAi();
+      };
+      return row;
+    })
+  );
+
+  const isAnthropic = settings.provider === "anthropic";
+  $("api-key-label").textContent = isAnthropic ? "Anthropic API key" : "OpenAI API key";
+  $("api-key").placeholder = isAnthropic ? "sk-ant-..." : "sk-...";
+  $("api-key").value = isAnthropic ? settings.anthropicApiKey : settings.openaiApiKey;
+  $("key-hint").textContent = isAnthropic
+    ? "Get one at console.anthropic.com → API keys."
+    : "Get one at platform.openai.com → API keys.";
+  $("workspace-box").hidden = !isAnthropic;
+  $("workspace-id").value = settings.anthropicWorkspaceId;
+  renderCost();
+}
+
+async function renderCost() {
+  const model = currentModels().find((m) => m.id === currentModelId()) || currentModels()[0];
+  const stats = await loadStats();
+  const spent = (stats.aiInputTokens * model.price[0] + stats.aiOutputTokens * model.price[1]) / 1e6;
+  const perThousand = money(costPer1000(model));
+  $("cost-line").textContent =
+    `With ${model.name}, every 1,000 emails that need the AI cost about ${perThousand}. ` +
+    `Most of your mail is sorted on your device for free once GroupMail knows your senders. ` +
+    (stats.aiInputTokens ? `So far it has used about ${money(spent)} of AI.` : "");
+}
+
+$("provider-seg").addEventListener("click", (e) => {
+  const provider = e.target.closest("button")?.dataset.provider;
+  if (!provider || provider === settings.provider) return;
+  save({ provider });
+  renderAi();
+});
+
+$("api-key").addEventListener("change", (e) => {
+  const value = e.target.value.trim();
+  save(settings.provider === "anthropic" ? { anthropicApiKey: value } : { openaiApiKey: value });
+});
+
+$("toggle-key").onclick = () => {
+  const input = $("api-key");
+  input.type = input.type === "password" ? "text" : "password";
+  $("toggle-key").textContent = input.type === "password" ? "Show" : "Hide";
+};
+
+$("workspace-id").addEventListener("change", (e) => save({ anthropicWorkspaceId: e.target.value.trim() }));
+
+// ---------------------------------------------------------------- categories
+
+function nextColor() {
+  const used = new Set(settings.categories.map((c) => c.color));
+  return CATEGORY_PALETTE.find(([bg]) => !used.has(bg)) || CATEGORY_PALETTE[settings.categories.length % CATEGORY_PALETTE.length];
+}
+
+function saveCategories() {
+  const cleaned = settings.categories
+    .map((c) => ({ ...c, name: c.name.replace(/\//g, "-").trim(), description: c.description.trim() }))
+    .filter((c) => c.name);
+  return save({ categories: cleaned });
+}
+
+function renderCategories() {
+  $("cat-list").replaceChildren(
+    ...settings.categories.map((cat, index) => {
+      const swatch = el("button", { type: "button", className: "swatch", title: "Change colour", ariaLabel: `Change colour of ${cat.name}` });
+      swatch.style.background = cat.color;
+      swatch.onclick = () => {
+        const i = CATEGORY_PALETTE.findIndex(([bg]) => bg === cat.color);
+        const [bg, fg] = CATEGORY_PALETTE[(i + 1) % CATEGORY_PALETTE.length];
+        cat.color = bg;
+        cat.textColor = fg;
+        swatch.style.background = bg;
+        saveCategories();
+      };
+
+      const name = el("input", { type: "text", className: "cat-name", value: cat.name, ariaLabel: "Category name" });
+      name.onchange = () => { cat.name = name.value; saveCategories(); };
+
+      const remove = el("button", { type: "button", className: "icon-btn", title: "Remove", ariaLabel: `Remove ${cat.name}`, textContent: "✕" });
+      remove.onclick = async () => {
+        if (settings.categories.length <= 2) return toast("Keep at least two categories");
+        settings.categories.splice(index, 1);
+        await saveCategories();
+        renderCategories();
+      };
+
+      const desc = el("textarea", { value: cat.description, rows: 2, ariaLabel: `What belongs in ${cat.name}` });
+      desc.placeholder = "What belongs here, in plain words";
+      desc.onchange = () => { cat.description = desc.value; saveCategories(); };
+
+      return el("li", { className: "cat" }, swatch, name, remove, el("span"), desc);
+    })
+  );
+}
+
+$("add-cat").onclick = async () => {
+  const [bg, fg] = nextColor();
+  settings.categories.push({ name: "New category", color: bg, textColor: fg, description: "" });
+  await saveCategories();
+  renderCategories();
+  const inputs = document.querySelectorAll(".cat-name");
+  inputs[inputs.length - 1].select();
+};
+
+$("reset-cats").onclick = async () => {
+  if (!(await confirmDialog("Reset categories?", "This puts back the 14 default categories and their descriptions.", "Reset"))) return;
+  await resetCategories();
+  settings.categories = structuredClone(DEFAULT_CATEGORIES);
+  renderCategories();
+  toast("Categories reset");
+};
+
+// ------------------------------------------------------------------ learning
+
+async function renderLearning() {
+  const [model, stats] = await Promise.all([loadModel(), loadStats()]);
+  $("l-senders").textContent = Object.keys(model.addresses).length.toLocaleString();
+  $("l-local").textContent = stats.total ? `${Math.round((stats.local / stats.total) * 100)}%` : "—";
+  $("l-fixes").textContent = (stats.fixesLearned || 0).toLocaleString();
+}
+
+$("learn-now").onclick = () => {
+  $("learn-now").disabled = true;
+  $("learn-result").textContent = "Checking your GroupMail labels…";
+  chrome.runtime.sendMessage({ type: "LEARN_FIXES" }, (response) => {
+    $("learn-now").disabled = false;
+    $("learn-result").textContent = response?.error
+      ? `Couldn't check: ${response.error}`
+      : response?.learned ? `Learned from ${response.learned} email${response.learned === 1 ? "" : "s"}.` : "No new fixes found.";
+    renderLearning();
   });
-  // Any previous "fix your settings" verdict was about the old
-  // configuration. Leaving it in place makes the popup keep replaying an
-  // error the user has just addressed.
-  await new Promise((resolve) => chrome.storage.local.remove("jobStatus", resolve));
+};
 
-  status.textContent = "Settings saved.";
-  setTimeout(() => {
-    status.textContent = "";
-  }, 2000);
+$("forget").onclick = async () => {
+  if (!(await confirmDialog("Forget what GroupMail learned?", "Every sender and fix it has learned on this computer is cleared. More emails will need the AI until it learns again. Gmail isn't changed.", "Forget"))) return;
+  await forgetEverything();
+  renderLearning();
+  toast("Cleared");
+};
+
+// ------------------------------------------------------------------ clean up
+
+function renderJob(status) {
+  const line = $("job-line");
+  if (!status || status.jobType !== "REMOVE") { line.hidden = true; return; }
+  line.hidden = false;
+  line.textContent = status.running && status.total
+    ? `${status.message} (${status.current} of ${status.total})`
+    : status.message;
+}
+
+$("remove-groupmail").onclick = async () => {
+  const ok = await confirmDialog(
+    "Remove all GroupMail labels?",
+    "Every GroupMail/… label comes off your emails and is deleted. The emails stay where they are. Your own labels aren't touched.",
+    "Remove"
+  );
+  if (ok) chrome.runtime.sendMessage({ type: "REMOVE_GROUPMAIL_LABELS" });
+};
+
+$("find-legacy").onclick = () => {
+  $("find-legacy").disabled = true;
+  $("find-legacy").textContent = "Looking…";
+  chrome.runtime.sendMessage({ type: "LIST_LEGACY_LABELS" }, (response) => {
+    $("find-legacy").disabled = false;
+    $("find-legacy").textContent = "Find old labels";
+    const list = $("legacy-list");
+    if (response?.error) {
+      list.hidden = false;
+      list.replaceChildren(el("li", { className: "muted", textContent: `Couldn't read your labels: ${response.error}. Sign in from the popup first.` }));
+      return;
+    }
+    const labels = response?.labels || [];
+    list.hidden = false;
+    $("legacy-actions").hidden = labels.length === 0;
+    if (!labels.length) {
+      list.replaceChildren(el("li", { className: "muted", textContent: "No version 1 labels found." }));
+      return;
+    }
+    list.replaceChildren(
+      ...labels.map((l) => el("li", {}, el("label", {},
+        el("input", { type: "checkbox", value: l.name, checked: true }),
+        l.name,
+        el("span", { className: "count", textContent: l.count == null ? "" : l.count.toLocaleString() }))))
+    );
+    $("legacy-note").textContent = `${labels.length} found`;
+  });
+};
+
+$("remove-legacy").onclick = async () => {
+  const names = [...document.querySelectorAll("#legacy-list input:checked")].map((i) => i.value);
+  if (!names.length) return toast("Nothing ticked");
+  const ok = await confirmDialog(
+    `Delete ${names.length} old label${names.length === 1 ? "" : "s"}?`,
+    `${names.join(", ")}. The labels come off your emails and are deleted. The emails stay where they are.`,
+    "Delete"
+  );
+  if (ok) chrome.runtime.sendMessage({ type: "REMOVE_LEGACY_LABELS", names });
+};
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.jobStatus) renderJob(changes.jobStatus.newValue);
 });
 
-resetButton.addEventListener("click", async () => {
-  await clearProcessedEmailIds();
-  await refreshResetStatus();
-  const original = resetStatus.textContent;
-  resetStatus.textContent = "Tracking reset. " + original;
+// --------------------------------------------------------------- stale worker
+
+// This page is read fresh from disk; the background worker may still be
+// running older code after an update, so saved changes wouldn't apply.
+chrome.runtime.sendMessage({ type: "GET_BUILD_ID" }, (response) => {
+  const workerBuild = chrome.runtime.lastError ? null : response?.buildId;
+  if (workerBuild === BUILD_ID) return;
+  const banner = $("stale-worker");
+  banner.hidden = false;
+  banner.textContent = "GroupMail's background worker is running an older version. Open chrome://extensions and press Reload on GroupMail.";
 });
 
-checkWorkerIsCurrent();
-load();
+// ---------------------------------------------------------------------- init
+
+settings = await getSettings();
+settings.categories = structuredClone(settings.categories);
+renderAi();
+renderCategories();
+const { jobStatus } = await chrome.storage.local.get("jobStatus");
+renderJob(jobStatus);

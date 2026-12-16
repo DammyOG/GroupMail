@@ -1,31 +1,94 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Gmail Group</title>
-    <link rel="stylesheet" href="popup.css">
+  <meta charset="UTF-8">
+  <title>GroupMail</title>
+  <link rel="stylesheet" href="ui/theme.css">
+  <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-    <h1>Group Mail</h1>
-    <div id="message"></div>
-    <div id="job-options" class="options" style="display:none">
-        <label for="scope">Scope</label>
-        <select id="scope"></select>
-        <label for="limit">Go back</label>
-        <span class="limit-field">
-            <input id="limit" type="number" min="1" step="10" />
-            <span>emails</span>
-        </span>
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M4 12h16M4 17h7"/><circle cx="19" cy="7" r="1.6" fill="#fff" stroke="none"/></svg>
+      </div>
+      <span class="brand-name">GroupMail</span>
     </div>
-    <div class="container">
-        <button id="sign-in">Sign-in</button>
-        <button id="sign-out" style="display:none">Sign-out</button>
-        <button id="group-emails" style="display:none">Group Emails</button>
-        <button id="clear-labels" style="display:none">Clear Labels</button>
-        <button id="clear-all" style="display:none">Clear All</button>
-        <button id="settings">Settings</button>
-    </div>
-    <script type="module" src="popup.js"></script>
+    <button class="icon-btn" id="settings" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </header>
+
+  <!-- Signed out -->
+  <main id="signed-out" hidden>
+    <section class="hero card">
+      <h1>A tidy inbox, sorted for you</h1>
+      <p>GroupMail files every email into one of a few clear folders, learns your senders, and gets better each time you move something.</p>
+      <ul class="chips" id="preview-chips"></ul>
+      <button class="btn btn-primary btn-block" id="sign-in">Sign in with Google</button>
+      <p class="fine">Only GroupMail labels are ever added or removed. Your own labels stay as they are.</p>
+    </section>
+  </main>
+
+  <!-- Signed in -->
+  <main id="signed-in" hidden>
+    <p class="greeting" id="greeting"></p>
+
+    <section class="card stats" aria-label="What GroupMail has sorted">
+      <div class="stats-top">
+        <div>
+          <div class="big" id="stat-total">0</div>
+          <div class="muted small">emails sorted</div>
+        </div>
+        <div class="local-pill" id="local-pill" title="Sorted on this device from what GroupMail has learned, with no AI call">
+          <span id="stat-local">0%</span> on device
+        </div>
+      </div>
+      <div class="bar" id="category-bar" aria-hidden="true"></div>
+      <ul class="legend" id="category-legend"></ul>
+      <p class="empty muted small" id="stats-empty">Nothing sorted yet. Press Sort now to start.</p>
+    </section>
+
+    <section class="card sorter">
+      <div class="seg" role="group" aria-label="Which emails">
+        <button type="button" data-scope="unread" aria-pressed="true">Unread</button>
+        <button type="button" data-scope="inbox" aria-pressed="false">Whole inbox</button>
+      </div>
+      <div class="limit-row">
+        <label for="limit">Newest</label>
+        <div class="stepper">
+          <button type="button" class="icon-btn" id="limit-down" aria-label="Fewer">−</button>
+          <input id="limit" type="number" min="1" step="50" inputmode="numeric">
+          <button type="button" class="icon-btn" id="limit-up" aria-label="More">+</button>
+        </div>
+        <span class="muted">emails</span>
+      </div>
+
+      <div class="progress" id="progress" hidden>
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+        <div class="progress-text small"><span id="progress-label">Sorting…</span><span id="progress-count"></span></div>
+      </div>
+
+      <div class="status" id="status" hidden></div>
+
+      <button class="btn btn-primary btn-block" id="sort">Sort now</button>
+    </section>
+
+    <section class="card auto">
+      <div>
+        <div class="auto-title">Sort new mail automatically</div>
+        <div class="muted small" id="auto-sub">Checks every 15 minutes while Chrome is open</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="auto-sort" aria-label="Sort new mail automatically"><span></span></label>
+    </section>
+
+    <footer class="foot">
+      <button class="link" id="learn">Learn from my fixes</button>
+      <span class="muted">·</span>
+      <button class="link" id="sign-out">Sign out</button>
+    </footer>
+  </main>
+
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

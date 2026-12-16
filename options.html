@@ -1,91 +1,150 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Group Mail Settings</title>
-    <link rel="stylesheet" href="options.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GroupMail Settings</title>
+  <link rel="stylesheet" href="ui/theme.css">
+  <link rel="stylesheet" href="options.css">
 </head>
 <body>
-    <h1>Group Mail Settings</h1>
+  <div class="page">
+    <header class="page-head">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M4 12h16M4 17h7"/><circle cx="19" cy="7" r="1.6" fill="#fff" stroke="none"/></svg>
+      </div>
+      <div>
+        <h1>Settings</h1>
+        <p class="muted">Changes save as you go.</p>
+      </div>
+    </header>
 
-    <p id="stale-worker" class="stale" hidden></p>
+    <p id="stale-worker" class="banner" hidden></p>
 
-    <form id="settings-form">
-        <label for="provider">AI provider used to label emails</label>
-        <select id="provider">
-            <option value="openai">OpenAI</option>
-            <option value="anthropic">Anthropic (Claude)</option>
-        </select>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="ai" aria-selected="true">AI model</button>
+      <button role="tab" data-tab="categories" aria-selected="false">Categories</button>
+      <button role="tab" data-tab="learning" aria-selected="false">Learning</button>
+      <button role="tab" data-tab="cleanup" aria-selected="false">Clean up</button>
+    </nav>
 
-        <fieldset>
-            <legend>OpenAI</legend>
-            <label for="openai-api-key">OpenAI API key</label>
-            <input type="password" id="openai-api-key" placeholder="sk-..." autocomplete="off">
+    <!-- AI ---------------------------------------------------------->
+    <section class="panel" data-panel="ai">
+      <div class="card block">
+        <h2>How sorting works</h2>
+        <ol class="how">
+          <li><strong>On your device first.</strong> Senders GroupMail has learned, and a few clear patterns like security alerts and shipping updates, are sorted without any AI call.</li>
+          <li><strong>AI for the rest.</strong> Emails it isn't sure about go to the model you pick below, 20 at a time. Only the sender, subject and Gmail's short preview are sent.</li>
+          <li><strong>It learns.</strong> Each AI answer and each email you move to another GroupMail label teaches it, so fewer emails need AI over time.</li>
+        </ol>
+      </div>
 
-            <label for="openai-model">Model</label>
-            <select id="openai-model">
-                <option value="gpt-4o-mini">gpt-4o-mini (recommended, cheapest)</option>
-                <option value="gpt-4o">gpt-4o</option>
-                <option value="gpt-3.5-turbo">gpt-3.5-turbo</option>
-            </select>
-        </fieldset>
+      <div class="card block">
+        <h2>Provider</h2>
+        <div class="seg" role="group" aria-label="Provider" id="provider-seg">
+          <button type="button" data-provider="anthropic" aria-pressed="true">Anthropic</button>
+          <button type="button" data-provider="openai" aria-pressed="false">OpenAI</button>
+        </div>
 
-        <fieldset>
-            <legend>Anthropic (Claude)</legend>
-            <label for="anthropic-api-key">Anthropic API key</label>
-            <input type="password" id="anthropic-api-key" placeholder="sk-ant-..." autocomplete="off">
+        <div class="models" id="models" role="radiogroup" aria-label="Model"></div>
 
-            <label for="anthropic-workspace-id">Workspace ID <span class="optional">(only for identity-linked keys)</span></label>
-            <input type="text" id="anthropic-workspace-id" placeholder="wrkspc_..." autocomplete="off">
-            <p class="hint">
-                Leave blank unless Anthropic answers
-                <em>"anthropic-workspace-id is required when authenticating
-                with an identity-linked API key"</em>. Find the ID in the
-                Console under Settings &rarr; Workspaces — open the
-                workspace and copy the <code>wrkspc_...</code> value from
-                the address bar.
-            </p>
+        <label class="field-label" for="api-key" id="api-key-label">API key</label>
+        <div class="key-row">
+          <input type="password" id="api-key" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn" id="toggle-key">Show</button>
+        </div>
+        <p class="hint" id="key-hint"></p>
 
-            <label for="anthropic-model">Model</label>
-            <select id="anthropic-model">
-                <option value="claude-haiku-4-5">Claude Haiku 4.5 (recommended, cheapest)</option>
-                <option value="claude-sonnet-5">Claude Sonnet 5</option>
-            </select>
-        </fieldset>
+        <details id="workspace-box">
+          <summary>Workspace ID <span class="muted">(only for identity-linked keys)</span></summary>
+          <input type="text" id="workspace-id" placeholder="wrkspc_..." autocomplete="off" spellcheck="false">
+          <p class="hint">Leave this blank unless Anthropic says a workspace ID is required. It's in the Console under Settings → Workspaces.</p>
+        </details>
+      </div>
 
-        <button type="submit">Save</button>
+      <div class="card block">
+        <h2>What it costs</h2>
+        <p class="hint" id="cost-line"></p>
+        <p class="hint">Keys are stored in your Chrome profile and sent only to that provider. API use is billed by the provider, separately from any chat subscription.</p>
+      </div>
+    </section>
+
+    <!-- Categories --------------------------------------------------->
+    <section class="panel" data-panel="categories" hidden>
+      <div class="card block">
+        <div class="row-head">
+          <div>
+            <h2>Categories</h2>
+            <p class="hint">Each one becomes a label under <strong>GroupMail</strong> in Gmail. The description tells the AI what belongs there, so plain, specific words work best.</p>
+          </div>
+        </div>
+        <ul class="cat-list" id="cat-list"></ul>
+        <div class="row-actions">
+          <button type="button" class="btn" id="add-cat">Add category</button>
+          <button type="button" class="link" id="reset-cats">Reset to defaults</button>
+        </div>
+        <p class="hint">Renaming a category starts a new label; emails already in the old one stay there.</p>
+      </div>
+    </section>
+
+    <!-- Learning ----------------------------------------------------->
+    <section class="panel" data-panel="learning" hidden>
+      <div class="card block">
+        <h2>What GroupMail has learned</h2>
+        <div class="tiles">
+          <div class="tile"><div class="tile-num" id="l-senders">0</div><div class="muted small">senders known</div></div>
+          <div class="tile"><div class="tile-num" id="l-local">0%</div><div class="muted small">sorted without AI</div></div>
+          <div class="tile"><div class="tile-num" id="l-fixes">0</div><div class="muted small">fixes learned</div></div>
+        </div>
+        <p class="hint">To correct GroupMail, move an email to the right GroupMail label in Gmail. It picks up your fixes every hour, and every time you press Sort now.</p>
+        <div class="row-actions">
+          <button type="button" class="btn" id="learn-now">Learn from my fixes now</button>
+          <span class="small muted" id="learn-result"></span>
+        </div>
+      </div>
+      <div class="card block">
+        <h2>Start over</h2>
+        <p class="hint">Forget every sender and fix GroupMail has learned on this computer. Nothing in Gmail changes.</p>
+        <button type="button" class="btn btn-danger" id="forget">Forget what it learned</button>
+      </div>
+    </section>
+
+    <!-- Clean up ----------------------------------------------------->
+    <section class="panel" data-panel="cleanup" hidden>
+      <div class="card block">
+        <h2>Remove GroupMail labels</h2>
+        <p class="hint">Takes every <strong>GroupMail/…</strong> label off your emails and deletes those labels. Emails themselves aren't touched, and none of your own labels are.</p>
+        <button type="button" class="btn btn-danger" id="remove-groupmail">Remove GroupMail labels</button>
+      </div>
+
+      <div class="card block">
+        <h2>Old labels from version 1</h2>
+        <p class="hint">Version 1 made up to 50 top-level labels like Finance, Banking and Random. Find them here and pick which to delete. If you made a label with one of these names yourself, leave it unticked.</p>
+        <button type="button" class="btn" id="find-legacy">Find old labels</button>
+        <ul class="legacy-list" id="legacy-list" hidden></ul>
+        <div class="row-actions" id="legacy-actions" hidden>
+          <button type="button" class="btn btn-danger" id="remove-legacy">Delete ticked labels</button>
+          <span class="small muted" id="legacy-note"></span>
+        </div>
+      </div>
+
+      <p class="job" id="job-line" hidden></p>
+    </section>
+  </div>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <h3 id="confirm-title"></h3>
+      <p id="confirm-body" class="hint"></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn">Cancel</button>
+        <button value="ok" class="btn btn-primary" id="confirm-ok">Continue</button>
+      </div>
     </form>
+  </dialog>
 
-    <p id="status"></p>
+  <div class="toast" id="toast" role="status" hidden>Saved</div>
 
-    <p class="hint">
-        Whichever key you fill in is only used when its provider is
-        selected above. Keys are stored locally in your Chrome profile
-        (<code>chrome.storage.sync</code>) and only ever sent to that
-        provider's own API. Get an OpenAI key at
-        <span>platform.openai.com/api-keys</span>, or an Anthropic key at
-        <span>console.anthropic.com/settings/keys</span> — note this is
-        separate from a claude.ai chat subscription and billed
-        separately. Usage is billed by the provider based on how many
-        emails you label.
-    </p>
-
-    <hr>
-
-    <h2>Reset tracking</h2>
-    <p class="hint">
-        The extension remembers which emails it has already labeled so it
-        doesn't relabel them. If it's telling you emails are "already
-        grouped" when they don't actually have a label in Gmail, that
-        memory has drifted out of sync — reset it below. This does not
-        touch anything in Gmail; it only clears the extension's local
-        memory, so the next "Group Emails" run will re-check every
-        unread email from scratch.
-    </p>
-    <button type="button" id="reset-tracking">Reset tracked emails</button>
-    <p id="reset-status"></p>
-
-    <script type="module" src="options.js"></script>
+  <script type="module" src="options.js"></script>
 </body>
 </html>

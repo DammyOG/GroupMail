@@ -1,0 +1,10 @@
+[
+  { "fromName": "Acme Store", "fromEmail": "orders@acme.example", "subject": "Your order has shipped", "snippet": "Track your package on the way to you", "gmailCategory": "CATEGORY_UPDATES", "split": "train", "truth": "Orders & Receipts", "oldLabel": "Shopping" },
+  { "fromName": "Acme Store", "fromEmail": "deals@acme.example", "subject": "30% off this weekend only", "snippet": "Shop the sale before it ends", "gmailCategory": "CATEGORY_PROMOTIONS", "split": "train", "truth": "Promotions", "oldLabel": "Coupons" },
+  { "fromName": "First Example Bank", "fromEmail": "alerts@bank.example", "subject": "Your statement is ready", "snippet": "Your monthly statement is now available", "gmailCategory": "CATEGORY_UPDATES", "split": "train", "truth": "Money", "oldLabel": "Banking" },
+  { "fromName": "Weekly Reader", "fromEmail": "hello@reader.example", "subject": "This week in science", "snippet": "Five stories worth your time", "gmailCategory": "CATEGORY_UPDATES", "split": "val", "truth": "Newsletters", "oldLabel": "Newsletters" },
+  { "fromName": "Jordan", "fromEmail": "jordan.friend@gmail.com", "subject": "Dinner Friday?", "snippet": "Are you free around 7", "gmailCategory": "CATEGORY_PERSONAL", "split": "val", "truth": "Personal", "oldLabel": "Friends" },
+  { "fromName": "Acme Store", "fromEmail": "orders@acme.example", "subject": "Your package was delivered", "snippet": "It's at your door", "gmailCategory": "CATEGORY_UPDATES", "split": "test", "truth": "Orders & Receipts", "oldLabel": "Receipts" },
+  { "fromName": "Example Cloud", "fromEmail": "no-reply@cloud.example", "subject": "New sign-in to your account", "snippet": "We noticed a new sign-in from Chrome on Mac", "gmailCategory": "CATEGORY_UPDATES", "split": "test", "truth": "Accounts & Security", "oldLabel": "Security Alerts" },
+  { "fromName": "Weekly Reader", "fromEmail": "hello@reader.example", "subject": "This week in history", "snippet": "Stories from the archive", "gmailCategory": "CATEGORY_UPDATES", "split": "test", "truth": "Newsletters", "oldLabel": "Random" }
+]

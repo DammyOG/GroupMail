@@ -1,9 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Gmail Group",
-  "version": "1.1.0",
-  "description": "Organize Gmail emails into groups based on content, using AI-suggested labels.",
-  "permissions": ["identity", "storage", "alarms"],
+  "name": "GroupMail",
+  "version": "2.0.0",
+  "description": "Sorts Gmail into a few clear labels. Learns your senders on your device and uses AI only for emails it isn't sure about.",
+  "permissions": [
+    "identity",
+    "storage",
+    "alarms"
+  ],
   "oauth2": {
     "client_id": "169400956954-e6cf2f91vkhru8v7t8mp4p17gctdmg31.apps.googleusercontent.com",
     "scopes": [
