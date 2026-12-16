@@ -78,7 +78,8 @@ test("with a key, unsure emails go to the AI in one batched request", async () =
   assert.deepEqual(call.body.thinking, { type: "disabled" });
   assert.equal(call.body.temperature, undefined);
   assert.match(call.body.system, /Orders & Receipts:/);
-  assert.match(status.message, /^Sorted \d+$/);
+  assert.match(status.message, /^Sorted \d+ · AI cost /);
+  assert.ok(status.totals.cost > 0, "the run's AI cost is on its status");
   const byId = Object.fromEntries(gmail.messages.map((m) => [m.id, groupMailLabelsOf(m)]));
   assert.deepEqual(byId.m2, ["GroupMail/Promotions"]);
   assert.deepEqual(byId.m4, ["GroupMail/Personal"]);
@@ -152,4 +153,58 @@ test("auto-sort skips opened mail on Unread only, and sorts it on Read and unrea
   await chrome.storage.sync.set({ autoSortRead: true });
   await chromeApi.alarm("pollEmails");
   assert.deepEqual(groupMailLabelsOf(gmail.messages.find((m) => m.id === "m9")), ["GroupMail/Orders & Receipts"]);
+});
+
+const shipped = (id) => msg(id, "Acme Shop <orders@acmeshop.example>", `Your order ${id} has shipped`, "CATEGORY_UPDATES");
+
+test("All has no cap: it pages through every matching email", async () => {
+  for (let i = 0; i < 620; i++) gmail.messages.push(shipped(`bulk${i}`));
+  await chrome.storage.local.remove("jobStatus");
+  await chromeApi.send({ type: "START_SORT", scope: "unread", limit: "all" });
+  const status = await jobDone();
+  assert.equal(status.limit, "all");
+  const bulk = gmail.messages.filter((m) => m.id.startsWith("bulk"));
+  assert.ok(bulk.every((m) => groupMailLabelsOf(m).includes("GroupMail/Orders & Receipts")), "all 620 sorted");
+  const left = await chrome.storage.local.get(["sortQueue", "sortQueueIds"]);
+  assert.deepEqual(left, {}, "the saved queue is cleared when the run ends");
+});
+
+test("a big number is no longer cut to 2,000", async () => {
+  const { normalizeLimit } = await import("../src/jobOptions.js");
+  assert.equal(normalizeLimit(25000), 25000);
+});
+
+test("a run cut off mid-way carries on from where it stopped", async () => {
+  for (let i = 0; i < 6; i++) gmail.messages.push(shipped(`resume${i}`));
+  const ids = gmail.messages.filter((m) => m.id.startsWith("resume")).map((m) => m.id);
+  const jobId = 12345;
+  const totals = { labeled: 2, failed: 0, leftForAi: 0, alreadySorted: 0, cost: 0 };
+  await chrome.storage.local.set({
+    sortQueueIds: ids,
+    sortQueue: { jobId, next: 2, totals },
+    jobStatus: { jobType: "SORT", scope: "unread", limit: "all", jobId, running: true, current: 2, total: 6 },
+  });
+  const listsBefore = gmail.listCalls;
+  await chromeApi.alarm("resumeJobs");
+  const status = await jobDone();
+  assert.equal(gmail.listCalls, listsBefore, "no need to list the inbox again");
+  const labels = Object.fromEntries(ids.map((id) => [id, groupMailLabelsOf(gmail.messages.find((m) => m.id === id))]));
+  assert.deepEqual(labels.resume0, [], "already-done emails aren't fetched again");
+  assert.deepEqual(labels.resume5, ["GroupMail/Orders & Receipts"]);
+  assert.equal(status.totals.labeled, 6, "counts carry over from before the cut");
+});
+
+test("Stop ends a run, even one whose worker was recycled", async () => {
+  const jobId = 999;
+  await chrome.storage.local.set({
+    sortQueueIds: ["x1", "x2"],
+    sortQueue: { jobId, next: 1, totals: { labeled: 1, failed: 0, leftForAi: 0, alreadySorted: 0, cost: 0.0002 } },
+    jobStatus: { jobType: "SORT", scope: "inbox", limit: "all", jobId, running: true, current: 1, total: 2 },
+  });
+  await chromeApi.send({ type: "STOP_SORT" });
+  const status = await jobDone();
+  assert.match(status.message, /^Stopped\. Sorted 1 · AI cost \$0\.0002$/);
+  assert.deepEqual(await chrome.storage.local.get(["sortQueue", "sortQueueIds"]), {});
+  await chromeApi.alarm("resumeJobs"); // nothing left to resume
+  assert.equal((await chrome.storage.local.get("jobStatus")).jobStatus.running, false);
 });

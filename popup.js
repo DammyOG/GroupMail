@@ -1,5 +1,5 @@
 import { getGmailService, clearToken, fetchUserProfile } from "./src/gmail_api.js";
-import { MAX_LIMIT, getJobOptions, saveJobOptions, normalizeLimit } from "./src/jobOptions.js";
+import { ALL, getJobOptions, saveJobOptions, normalizeLimit } from "./src/jobOptions.js";
 import { getSettings, saveSettings } from "./src/settings.js";
 import { loadStats } from "./src/learning.js";
 import { hasAiKey } from "./src/aiClient.js";
@@ -13,6 +13,7 @@ const el = (tag, props = {}, ...children) => {
 };
 
 let scope = "unread";
+let sortAll = false;
 let settings = null;
 
 function setScope(next) {
@@ -21,6 +22,17 @@ function setScope(next) {
     b.setAttribute("aria-pressed", String(b.dataset.scope === next));
   }
 }
+
+function setSortAll(next) {
+  sortAll = next;
+  for (const b of document.querySelectorAll("#limit-seg button")) {
+    b.setAttribute("aria-pressed", String((b.dataset.all === "true") === next));
+  }
+  $("stepper").hidden = next;
+  $("limit-unit").textContent = next ? "matching emails" : "emails";
+}
+
+const chosenLimit = () => (sortAll ? ALL : normalizeLimit($("limit").value));
 
 function describeAge(ts) {
   const minutes = Math.floor((Date.now() - ts) / 60000);
@@ -86,9 +98,13 @@ function showStatus(text, tone, { when, action } = {}) {
 
 function renderJob(status) {
   const busy = Boolean(status?.running);
-  $("sort").disabled = busy;
-  $("sort").textContent = busy ? "Sorting…" : "Sort now";
-  for (const b of document.querySelectorAll("#scope-seg button, .stepper button")) b.disabled = busy;
+  // A sort run can be stopped at any point; label removal can't.
+  const stoppable = busy && status.jobType === "SORT";
+  $("sort").disabled = busy && !stoppable;
+  $("sort").textContent = stoppable ? "Stop" : busy ? "Working…" : "Sort now";
+  $("sort").classList.toggle("btn-primary", !stoppable);
+  $("sort").dataset.stop = String(stoppable);
+  for (const b of document.querySelectorAll("#scope-seg button, #limit-seg button, .stepper button")) b.disabled = busy;
   $("limit").disabled = busy;
 
   const progress = $("progress");
@@ -98,7 +114,9 @@ function renderJob(status) {
     progress.classList.toggle("indeterminate", !known);
     $("progress-fill").style.width = known ? `${Math.round((status.current / status.total) * 100)}%` : "";
     $("progress-label").textContent = status.message || "Working…";
-    $("progress-count").textContent = known ? `${status.current} / ${status.total}` : "";
+    const count = known ? `${status.current.toLocaleString()} / ${status.total.toLocaleString()}` : "";
+    const cost = status.totals?.cost ? `AI ${formatCost(status.totals.cost)}` : "";
+    $("progress-count").textContent = [count, cost].filter(Boolean).join(" · ");
     showStatus("");
     return;
   }
@@ -172,18 +190,21 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   const { scope: savedScope, limit } = await getJobOptions();
   setScope(savedScope);
-  $("limit").value = limit;
-  $("limit").max = MAX_LIMIT;
+  $("limit").value = limit === ALL ? 50 : limit;
+  setSortAll(limit === ALL);
 
   $("settings").onclick = () => chrome.runtime.openOptionsPage();
   $("ai-cost").onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL("options.html#usage") });
 
   for (const b of document.querySelectorAll("#scope-seg button")) {
-    b.onclick = () => { setScope(b.dataset.scope); saveJobOptions({ scope, limit: $("limit").value }); };
+    b.onclick = () => { setScope(b.dataset.scope); saveJobOptions({ scope, limit: chosenLimit() }); };
+  }
+  for (const b of document.querySelectorAll("#limit-seg button")) {
+    b.onclick = () => { setSortAll(b.dataset.all === "true"); saveJobOptions({ scope, limit: chosenLimit() }); };
   }
   const step = (delta) => {
     $("limit").value = normalizeLimit(Number($("limit").value) + delta);
-    saveJobOptions({ scope, limit: $("limit").value });
+    saveJobOptions({ scope, limit: chosenLimit() });
   };
   $("limit-down").onclick = () => step(-50);
   $("limit-up").onclick = () => step(50);
@@ -205,10 +226,16 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
 
   $("sort").onclick = async () => {
-    const limitValue = normalizeLimit($("limit").value);
-    $("limit").value = limitValue;
+    if ($("sort").dataset.stop === "true") {
+      $("sort").disabled = true;
+      $("progress-label").textContent = "Stopping…";
+      chrome.runtime.sendMessage({ type: "STOP_SORT" });
+      return;
+    }
+    const limitValue = chosenLimit();
+    if (limitValue !== ALL) $("limit").value = limitValue;
     await saveJobOptions({ scope, limit: limitValue });
-    renderJob({ running: true, message: "Starting…" });
+    renderJob({ running: true, jobType: "SORT", message: "Starting…" });
     chrome.runtime.sendMessage({ type: "START_SORT", scope, limit: limitValue });
   };
 
