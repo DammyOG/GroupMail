@@ -25,7 +25,7 @@ import { getSettings } from "./src/settings.js";
 import { addStats, loadDecisions, loadModel, recordDecisions, saveModel } from "./src/learning.js";
 import { addProcessedEmailIds, clearProcessedEmailIds, getProcessedEmailIds } from "./src/processedIds.js";
 import { BUILD_ID } from "./src/buildId.js";
-import { DEFAULT_LIMIT, DEFAULT_SCOPE, normalizeLimit, normalizeScope, queryForScope } from "./src/jobOptions.js";
+import { DEFAULT_LIMIT, DEFAULT_SCOPE, autoSortQuery, normalizeLimit, normalizeScope, queryForScope } from "./src/jobOptions.js";
 
 // Emails fetched and sorted per round. Matches the AI batch size, so each
 // round costs at most one AI request.
@@ -263,8 +263,9 @@ async function sortNewMail(authToken) {
       await learnFromFixes(authToken, { perLabel: 100 }).catch((e) => console.warn("Fix check failed:", e));
     }
 
-    // New mail only, whatever scope the user picked for manual runs.
-    const messages = await getEmails(authToken, { query: queryForScope("unread"), limit: DEFAULT_LIMIT });
+    // Recent mail only (unread, or read and unread if the user chose that),
+    // whatever scope they picked for manual runs.
+    const messages = await getEmails(authToken, { query: autoSortQuery(settings.autoSortRead !== false), limit: DEFAULT_LIMIT });
     const processed = await getProcessedEmailIds();
     const ids = messages.map((m) => m.id).filter((id) => !processed.has(id));
     if (!ids.length) return;

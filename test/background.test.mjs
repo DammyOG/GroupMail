@@ -130,3 +130,17 @@ test("legacy cleanup deletes only the ticked names", async () => {
   assert.ok(gmail.labels.some((l) => l.name === "Side Project"), "a non-v1 name is never deleted");
   assert.ok(gmail.labels.some((l) => l.name === "Finance"), "unticked v1 label stays");
 });
+
+test("auto-sort skips opened mail on Unread only, and sorts it on Read and unread", async () => {
+  gmail.messages.push({
+    id: "m9", from: "Acme Shop <orders@acmeshop.example>", subject: "Your receipt for order 1042",
+    snippet: "Thanks for your order", labelIds: ["INBOX", "CATEGORY_UPDATES"], // already opened
+  });
+  await chrome.storage.sync.set({ autoSort: true, autoSortRead: false });
+  await chromeApi.alarm("pollEmails");
+  assert.deepEqual(groupMailLabelsOf(gmail.messages.find((m) => m.id === "m9")), []);
+
+  await chrome.storage.sync.set({ autoSortRead: true });
+  await chromeApi.alarm("pollEmails");
+  assert.deepEqual(groupMailLabelsOf(gmail.messages.find((m) => m.id === "m9")), ["GroupMail/Orders & Receipts"]);
+});

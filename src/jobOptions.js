@@ -23,6 +23,13 @@ export const DEFAULT_LIMIT = 50;
 // a stray keystroke can't start a five-figure job.
 export const MAX_LIMIT = 2000;
 
+// What background auto-sort looks at. Unread-only misses anything opened
+// before the 15-minute check runs, so "read too" looks at the last 2 days of
+// inbox mail instead; emails already sorted are skipped either way.
+export function autoSortQuery(includeRead) {
+  return includeRead ? "in:inbox newer_than:2d" : SCOPES.unread.query;
+}
+
 export function queryForScope(scope) {
   return (SCOPES[scope] || SCOPES[DEFAULT_SCOPE]).query;
 }

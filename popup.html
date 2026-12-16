@@ -50,7 +50,7 @@
     </section>
 
     <section class="card sorter">
-      <div class="seg" role="group" aria-label="Which emails">
+      <div class="seg" id="scope-seg" role="group" aria-label="Which emails">
         <button type="button" data-scope="unread" aria-pressed="true">Unread</button>
         <button type="button" data-scope="inbox" aria-pressed="false">Whole inbox</button>
       </div>
@@ -74,12 +74,21 @@
       <button class="btn btn-primary btn-block" id="sort">Sort now</button>
     </section>
 
-    <section class="card auto">
-      <div>
-        <div class="auto-title">Sort new mail automatically</div>
-        <div class="muted small" id="auto-sub">Checks every 15 minutes while Chrome is open</div>
+    <section class="card auto-card">
+      <div class="auto">
+        <div>
+          <div class="auto-title">Sort new mail automatically</div>
+          <div class="muted small" id="auto-sub">Checks every 15 minutes while Chrome is open</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="auto-sort" aria-label="Sort new mail automatically"><span></span></label>
       </div>
-      <label class="switch"><input type="checkbox" id="auto-sort" aria-label="Sort new mail automatically"><span></span></label>
+      <div class="auto-which" id="auto-which">
+        <div class="seg" id="auto-seg" role="group" aria-label="Which new emails to sort automatically">
+          <button type="button" data-read="false" aria-pressed="false">Unread only</button>
+          <button type="button" data-read="true" aria-pressed="true">Read and unread</button>
+        </div>
+        <div class="muted small" id="auto-which-sub">Includes emails you opened in the last 2 days</div>
+      </div>
     </section>
 
     <footer class="foot">
