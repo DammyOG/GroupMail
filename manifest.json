@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GroupMail",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Sorts Gmail into a few clear labels. Learns your senders on your device and uses AI only for emails it isn't sure about.",
   "permissions": [
     "identity",

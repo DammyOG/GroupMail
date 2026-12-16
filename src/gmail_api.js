@@ -13,8 +13,9 @@ export async function getGmailService(interactive = true) {
 }
 
 // Gmail caps a single list call at 500 ids, so anything larger has to be
-// paged. Returns at most `limit` message ids, newest first.
-export async function getEmails(authToken, { query = "is:unread", limit = 50 } = {}) {
+// paged. Returns at most `limit` message ids (Infinity for all), newest
+// first. `onPage` hears the running count, for long listings.
+export async function getEmails(authToken, { query = "is:unread", limit = 50, onPage } = {}) {
   const messages = [];
   let pageToken = null;
 
@@ -41,6 +42,7 @@ export async function getEmails(authToken, { query = "is:unread", limit = 50 } =
     const data = await response.json();
     messages.push(...(data.messages || []));
     pageToken = data.nextPageToken;
+    if (onPage && pageToken) await onPage(messages.length);
   } while (pageToken && messages.length < limit);
 
   return messages.slice(0, limit);

@@ -114,8 +114,11 @@ unsure of wait until you add one.
 
 ### 5. Use it
 
-- Sign in from the popup, choose **Unread** or **Whole inbox** and how many
-  of the newest emails, then press **Sort now**.
+- Sign in from the popup, choose **Unread** or **Whole inbox**, then either
+  **Newest** with a number or **All** (no limit), and press **Sort now**.
+  While it runs, the popup shows progress and the AI cost so far, and
+  **Stop** ends the run. A run carries on from where it was if Chrome
+  pauses the extension.
 - Leave **Sort new mail automatically** on to sort new mail every 15
   minutes. Pick **Read and unread** (the default) to include emails you
   opened in the last 2 days, or **Unread only**.

@@ -23,10 +23,10 @@ import { learn, predictLocal, unlearn } from "./src/localModel.js";
 import { classifyWithAi, hasAiKey } from "./src/aiClient.js";
 import { getSettings } from "./src/settings.js";
 import { addStats, loadDecisions, loadModel, recordDecisions, saveModel } from "./src/learning.js";
-import { recordUsage } from "./src/usage.js";
+import { costOf, formatCost, recordUsage } from "./src/usage.js";
 import { addProcessedEmailIds, clearProcessedEmailIds, getProcessedEmailIds } from "./src/processedIds.js";
 import { BUILD_ID } from "./src/buildId.js";
-import { DEFAULT_LIMIT, DEFAULT_SCOPE, autoSortQuery, normalizeLimit, normalizeScope, queryForScope } from "./src/jobOptions.js";
+import { DEFAULT_LIMIT, DEFAULT_SCOPE, autoSortQuery, limitCount, normalizeLimit, normalizeScope, queryForScope } from "./src/jobOptions.js";
 
 // Emails fetched and sorted per round. Matches the AI batch size, so each
 // round costs at most one AI request.
@@ -142,6 +142,7 @@ async function sortChunk(authToken, ids, ctx) {
 
   let aiError = null;
   let usage = { input: 0, output: 0 };
+  const aiModel = settings.provider === "anthropic" ? settings.anthropicModel : settings.openaiModel;
   let leftForAi = 0;
   if (unsure.length) {
     if (hasAiKey(settings)) {
@@ -160,7 +161,7 @@ async function sortChunk(authToken, ids, ctx) {
       }
       await recordUsage({
         provider: settings.provider,
-        model: settings.provider === "anthropic" ? settings.anthropicModel : settings.openaiModel,
+        model: aiModel,
         requests: usage.requests || 0,
         emails: usage.emails || 0,
         input: usage.input,
@@ -205,7 +206,14 @@ async function sortChunk(authToken, ids, ctx) {
     byCategory: counts,
   });
 
-  return { labeled: labeled.length, failed, leftForAi, alreadySorted: alreadySorted.length, aiError };
+  return {
+    labeled: labeled.length,
+    failed,
+    leftForAi,
+    alreadySorted: alreadySorted.length,
+    cost: costOf(aiModel, usage.input, usage.output),
+    aiError,
+  };
 }
 
 async function makeContext(authToken) {
@@ -317,7 +325,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     // `running` still true with no job in this worker means the worker was
     // recycled mid-job.
     if (status.jobType === "SORT" && !manualSortInProgress) {
-      runSortJob(status.scope ?? DEFAULT_SCOPE, status.limit ?? DEFAULT_LIMIT);
+      runSortJob(status.scope ?? DEFAULT_SCOPE, status.limit ?? DEFAULT_LIMIT, status.jobId);
     } else if (status.jobType === "REMOVE" && !removeInProgress) {
       runRemoveJob(status.names);
     }
@@ -329,75 +337,150 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 // ---------------------------------------------------------------------
 
 let manualSortInProgress = false;
+let stopRequested = false;
 
-async function runSortJob(rawScope, rawLimit) {
+// A run's list of email ids and how far it got, kept in storage so a run
+// cut off by a service-worker recycle carries on from the same email
+// instead of listing (and re-checking) the whole inbox again.
+// The id list is written once; the small progress record is rewritten
+// after every chunk.
+const QUEUE_KEY = "sortQueue";
+const QUEUE_IDS_KEY = "sortQueueIds";
+
+async function loadQueue(jobId) {
+  if (!jobId) return null;
+  const { [QUEUE_KEY]: queue, [QUEUE_IDS_KEY]: ids } = await chrome.storage.local.get([QUEUE_KEY, QUEUE_IDS_KEY]);
+  return queue?.jobId === jobId && Array.isArray(ids) ? { ...queue, ids } : null;
+}
+
+async function startQueue(queue) {
+  const { ids, ...progress } = queue;
+  await chrome.storage.local.set({ [QUEUE_IDS_KEY]: ids, [QUEUE_KEY]: progress });
+}
+
+function saveProgress(queue) {
+  const { ids, ...progress } = queue;
+  return chrome.storage.local.set({ [QUEUE_KEY]: progress });
+}
+
+function clearQueue() {
+  return chrome.storage.local.remove([QUEUE_KEY, QUEUE_IDS_KEY]);
+}
+
+function summaryMessage(totals, { noKey, stopped }) {
+  const parts = [`${stopped ? "Stopped. " : ""}Sorted ${totals.labeled.toLocaleString()}`];
+  if (totals.leftForAi) parts.push(noKey ? `${totals.leftForAi} need an AI key` : `${totals.leftForAi} skipped`);
+  if (totals.failed) parts.push(`${totals.failed} failed`);
+  if (totals.cost) parts.push(`AI cost ${formatCost(totals.cost)}`);
+  return parts.join(" · ");
+}
+
+async function runSortJob(rawScope, rawLimit, resumeJobId = null) {
   if (manualSortInProgress) return;
   manualSortInProgress = true;
+  stopRequested = false;
   const scope = normalizeScope(rawScope);
   const limit = normalizeLimit(rawLimit);
-  const base = { jobType: "SORT", scope, limit };
+  const jobId = resumeJobId || Date.now();
+  const base = { jobType: "SORT", scope, limit, jobId };
 
   try {
-    await setJobStatus({ ...base, running: true, message: "Learning from your fixes…" });
     const authToken = await getGmailService(false);
-    await learnFromFixes(authToken).catch((e) => console.warn("Fix check failed:", e));
+    let queue = await loadQueue(resumeJobId);
 
-    await setJobStatus({ ...base, running: true, message: "Looking for emails…" });
-    const messages = await getEmails(authToken, { query: queryForScope(scope), limit });
-    const processed = await getProcessedEmailIds();
-    const ids = messages.map((m) => m.id).filter((id) => !processed.has(id));
+    if (!queue) {
+      await clearQueue();
+      await setJobStatus({ ...base, running: true, message: "Learning from your fixes…" });
+      await learnFromFixes(authToken).catch((e) => console.warn("Fix check failed:", e));
 
-    if (!ids.length) {
-      await setJobStatus({
-        ...base,
-        running: false,
-        tone: "ok",
-        message: messages.length ? "Everything here is already sorted." : "No emails matched.",
+      await setJobStatus({ ...base, running: true, message: "Looking for emails…" });
+      const messages = await getEmails(authToken, {
+        query: queryForScope(scope),
+        limit: limitCount(limit),
+        onPage: (found) =>
+          setJobStatus({ ...base, running: true, message: `Looking for emails… ${found.toLocaleString()} found` }),
       });
-      return;
+      if (stopRequested) return finishStopped(base, { labeled: 0, failed: 0, leftForAi: 0, alreadySorted: 0, cost: 0 });
+
+      const processed = await getProcessedEmailIds();
+      const ids = messages.map((m) => m.id).filter((id) => !processed.has(id));
+
+      if (!ids.length) {
+        await setJobStatus({
+          ...base,
+          running: false,
+          tone: "ok",
+          message: messages.length ? "Everything here is already sorted." : "No emails matched.",
+        });
+        return;
+      }
+      queue = { jobId, ids, next: 0, totals: { labeled: 0, failed: 0, leftForAi: 0, alreadySorted: 0, cost: 0 } };
+      await startQueue(queue);
     }
 
     const ctx = await makeContext(authToken);
-    const totals = { labeled: 0, failed: 0, leftForAi: 0, alreadySorted: 0 };
+    const { ids, totals } = queue;
     let stop = null;
 
-    for (let i = 0; i < ids.length && !stop; i += CHUNK_SIZE) {
-      const result = await sortChunk(authToken, ids.slice(i, i + CHUNK_SIZE), ctx);
+    while (queue.next < ids.length && !stop && !stopRequested) {
+      const result = await sortChunk(authToken, ids.slice(queue.next, queue.next + CHUNK_SIZE), ctx);
       await saveModel(ctx.model);
-      for (const k of Object.keys(totals)) totals[k] += result[k];
+      for (const k of Object.keys(totals)) totals[k] += result[k] || 0;
       if (result.aiError && isKeyProblem(result.aiError)) stop = result.aiError.message;
+      queue.next = Math.min(queue.next + CHUNK_SIZE, ids.length);
+      await saveProgress(queue);
 
       await setJobStatus({
         ...base,
         running: !stop,
         needsSettings: Boolean(stop),
         tone: stop ? "error" : undefined,
-        current: Math.min(i + CHUNK_SIZE, ids.length),
+        current: queue.next,
         total: ids.length,
         totals,
         message: stop || "Sorting…",
       });
     }
 
+    if (stopRequested) return finishStopped(base, totals);
     if (!stop) {
       const noKey = !hasAiKey(ctx.settings);
-      const parts = [`Sorted ${totals.labeled}`];
-      if (totals.leftForAi) parts.push(noKey ? `${totals.leftForAi} need an AI key` : `${totals.leftForAi} skipped`);
-      if (totals.failed) parts.push(`${totals.failed} failed`);
       await setJobStatus({
         ...base,
         running: false,
         tone: totals.failed ? "warn" : "ok",
         needsSettings: totals.leftForAi > 0 && noKey,
         totals,
-        message: parts.join(" · "),
+        message: summaryMessage(totals, { noKey }),
       });
     }
+    await clearQueue();
   } catch (error) {
     console.error("Sort job failed:", error);
+    await clearQueue();
     await setJobStatus({ ...base, running: false, tone: "error", message: `Error: ${error.message}` });
   } finally {
     manualSortInProgress = false;
+  }
+}
+
+async function finishStopped(base, totals) {
+  await clearQueue();
+  await setJobStatus({ ...base, running: false, tone: "ok", totals, message: summaryMessage(totals, { stopped: true }) });
+}
+
+// Stop works whether or not this worker is the one running the job: a run
+// whose worker was recycled is just marked finished, so the resume alarm
+// leaves it alone.
+async function stopSortJob() {
+  if (manualSortInProgress) {
+    stopRequested = true;
+    return;
+  }
+  const { jobStatus: status } = await chrome.storage.local.get("jobStatus");
+  if (status?.running && status.jobType === "SORT") {
+    const queue = await loadQueue(status.jobId);
+    await finishStopped(status, queue?.totals || status.totals || { labeled: 0, failed: 0, leftForAi: 0, cost: 0 });
   }
 }
 
@@ -469,6 +552,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       runSortJob(message.scope, message.limit);
       sendResponse({ started: true });
       return false;
+    case "STOP_SORT":
+      stopSortJob().then(() => sendResponse({ stopping: true }));
+      return true;
     case "REMOVE_GROUPMAIL_LABELS":
       runRemoveJob("groupmail");
       sendResponse({ started: true });

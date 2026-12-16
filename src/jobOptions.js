@@ -17,11 +17,11 @@ export const SCOPES = {
 export const DEFAULT_SCOPE = "unread";
 export const DEFAULT_LIMIT = 50;
 
-// Gmail's list endpoint will page well past this, but every email past
-// the cap is another model call the user pays for. 2000 is roughly
-// $2 of Haiku — high enough for a real backlog cleanup, low enough that
-// a stray keystroke can't start a five-figure job.
-export const MAX_LIMIT = 2000;
+// A run covers either the newest N matching emails or "all" of them.
+// There's no upper limit: emails the local model can't place cost a
+// fraction of a cent each to send to the AI, the popup shows the running
+// AI cost while a run goes, and Stop ends a run at any point.
+export const ALL = "all";
 
 // What background auto-sort looks at. Unread-only misses anything opened
 // before the 15-minute check runs, so "read too" looks at the last 2 days of
@@ -34,12 +34,18 @@ export function queryForScope(scope) {
   return (SCOPES[scope] || SCOPES[DEFAULT_SCOPE]).query;
 }
 
-// Clamps whatever came from the popup's number input into something safe
-// to hand Gmail, so a blank or nonsense value can't widen the job.
+// Turns whatever came from the popup into "all" or a whole number of at
+// least 1, so a blank or nonsense value falls back to the default.
 export function normalizeLimit(rawLimit) {
+  if (rawLimit === ALL) return ALL;
   const limit = Math.floor(Number(rawLimit));
   if (!Number.isFinite(limit) || limit < 1) return DEFAULT_LIMIT;
-  return Math.min(limit, MAX_LIMIT);
+  return limit;
+}
+
+// The number of ids to ask Gmail for.
+export function limitCount(limit) {
+  return limit === ALL ? Infinity : normalizeLimit(limit);
 }
 
 export function normalizeScope(rawScope) {

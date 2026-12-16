@@ -60,13 +60,16 @@
         <button type="button" data-scope="inbox" aria-pressed="false">Whole inbox</button>
       </div>
       <div class="limit-row">
-        <label for="limit">Newest</label>
-        <div class="stepper">
+        <div class="seg seg-sm" id="limit-seg" role="group" aria-label="How many emails">
+          <button type="button" data-all="false" aria-pressed="true">Newest</button>
+          <button type="button" data-all="true" aria-pressed="false">All</button>
+        </div>
+        <div class="stepper" id="stepper">
           <button type="button" class="icon-btn" id="limit-down" aria-label="Fewer">−</button>
-          <input id="limit" type="number" min="1" step="50" inputmode="numeric">
+          <input id="limit" type="number" min="1" step="50" inputmode="numeric" aria-label="Number of newest emails">
           <button type="button" class="icon-btn" id="limit-up" aria-label="More">+</button>
         </div>
-        <span class="muted">emails</span>
+        <span class="muted" id="limit-unit">emails</span>
       </div>
 
       <div class="progress" id="progress" hidden>

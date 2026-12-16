@@ -105,7 +105,12 @@ export function installFakeGmail({ messages, labels, aiAnswer }) {
       const labelId = u.searchParams.get("labelIds");
       if (q?.includes("is:unread")) list = list.filter((m) => m.labelIds.includes("UNREAD"));
       if (labelId) list = list.filter((m) => m.labelIds.includes(labelId));
-      return json({ messages: list.slice(0, Number(u.searchParams.get("maxResults") || 100)).map((m) => ({ id: m.id })) });
+      // Pages like Gmail: maxResults per call, nextPageToken while more remain.
+      const from = Number(u.searchParams.get("pageToken") || 0);
+      const size = Number(u.searchParams.get("maxResults") || 100);
+      state.listCalls = (state.listCalls || 0) + 1;
+      const page = list.slice(from, from + size).map((m) => ({ id: m.id }));
+      return json({ messages: page, ...(from + size < list.length ? { nextPageToken: String(from + size) } : {}) });
     }
     const msgMatch = path.match(/^messages\/([^/]+)$/);
     if (msgMatch) {

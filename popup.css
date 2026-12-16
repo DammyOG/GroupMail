@@ -41,6 +41,8 @@ main { display: flex; flex-direction: column; gap: 10px; }
 .stepper input { width: 66px; border: none; border-radius: 0; text-align: center; padding: 7px 4px; font-weight: 600; -moz-appearance: textfield; }
 .stepper input::-webkit-outer-spin-button, .stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .stepper .icon-btn { border-radius: 0; width: 30px; height: 34px; font-size: 16px; }
+.seg-sm { flex: none; padding: 2px; }
+.seg-sm button { flex: none; padding: 7px 10px; font-size: 12px; }
 
 .progress-track { height: 6px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }
 .progress-fill {
