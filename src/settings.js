@@ -16,6 +16,9 @@ const DEFAULTS = {
   anthropicWorkspaceId: "",
   // Sort new mail every 15 minutes in the background.
   autoSort: true,
+  // Also sort mail you already opened (inbox mail from the last 2 days),
+  // not just unread mail.
+  autoSortRead: true,
   categories: DEFAULT_CATEGORIES,
 };
 

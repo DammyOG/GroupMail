@@ -5,6 +5,7 @@ import { DEFAULT_CATEGORIES, makeCategoryMatcher } from "../src/categories.js";
 import { toEmail, cleanSnippet } from "../src/emailFeatures.js";
 import { createModel, learn, unlearn, predictLocal } from "../src/localModel.js";
 import { applyRules } from "../src/rules.js";
+import { autoSortQuery } from "../src/jobOptions.js";
 
 const names = DEFAULT_CATEGORIES.map((c) => c.name);
 const email = (from, subject, gmailCategory = "CATEGORY_UPDATES", snippet = "") =>
@@ -55,4 +56,9 @@ test("a shipping update beats the sender's usual category", () => {
   for (let i = 0; i < 3; i++) learn(model, email("Shop <news@shop.example>", `Sale ${i}`, "CATEGORY_PROMOTIONS"), "Promotions");
   const p = predictLocal(model, email("Shop <news@shop.example>", "Your package is out for delivery"), names, applyRules);
   assert.equal(p.label, "Orders & Receipts");
+});
+
+test("auto-sort looks at unread mail, or the last 2 days of inbox mail", () => {
+  assert.equal(autoSortQuery(false), "is:unread in:inbox");
+  assert.equal(autoSortQuery(true), "in:inbox newer_than:2d");
 });

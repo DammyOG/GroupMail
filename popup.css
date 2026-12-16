@@ -63,7 +63,10 @@ main { display: flex; flex-direction: column; gap: 10px; }
 .status .when { color: var(--text-3); font-size: 12px; white-space: nowrap; }
 .status .btn { padding: 6px 10px; font-size: 12px; }
 
-.auto { padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.auto-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.auto { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.auto-which { display: flex; flex-direction: column; gap: 6px; transition: opacity 0.15s ease; }
+.auto-which.off { opacity: 0.45; }
 .auto-title { font-weight: 600; font-size: 13.5px; }
 
 .foot { display: flex; justify-content: center; gap: 8px; padding: 2px 0 0; }

@@ -16,7 +16,7 @@ let settings = null;
 
 function setScope(next) {
   scope = next;
-  for (const b of document.querySelectorAll(".seg button")) {
+  for (const b of document.querySelectorAll("#scope-seg button")) {
     b.setAttribute("aria-pressed", String(b.dataset.scope === next));
   }
 }
@@ -80,7 +80,7 @@ function renderJob(status) {
   const busy = Boolean(status?.running);
   $("sort").disabled = busy;
   $("sort").textContent = busy ? "Sorting…" : "Sort now";
-  for (const b of document.querySelectorAll(".seg button, .stepper button")) b.disabled = busy;
+  for (const b of document.querySelectorAll("#scope-seg button, .stepper button")) b.disabled = busy;
   $("limit").disabled = busy;
 
   const progress = $("progress");
@@ -117,6 +117,18 @@ function showSignedOut() {
   );
 }
 
+function renderAutoWhich() {
+  const includeRead = settings.autoSortRead !== false;
+  for (const b of document.querySelectorAll("#auto-seg button")) {
+    b.setAttribute("aria-pressed", String((b.dataset.read === "true") === includeRead));
+    b.disabled = !settings.autoSort;
+  }
+  $("auto-which").classList.toggle("off", !settings.autoSort);
+  $("auto-which-sub").textContent = includeRead
+    ? "Includes emails you opened in the last 2 days"
+    : "Emails you open before it checks stay unsorted";
+}
+
 async function showSignedIn(firstName) {
   $("signed-out").hidden = true;
   $("signed-in").hidden = false;
@@ -125,6 +137,7 @@ async function showSignedIn(firstName) {
   $("greeting").textContent = firstName ? `${hello}, ${firstName}` : hello;
 
   $("auto-sort").checked = settings.autoSort;
+  renderAutoWhich();
   $("auto-sub").textContent = hasAiKey(settings)
     ? "Checks every 15 minutes while Chrome is open"
     : "Add an AI key in Settings to sort senders it hasn't learned yet";
@@ -155,7 +168,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   $("settings").onclick = () => chrome.runtime.openOptionsPage();
 
-  for (const b of document.querySelectorAll(".seg button")) {
+  for (const b of document.querySelectorAll("#scope-seg button")) {
     b.onclick = () => { setScope(b.dataset.scope); saveJobOptions({ scope, limit: $("limit").value }); };
   }
   const step = (delta) => {
@@ -192,7 +205,16 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("auto-sort").onchange = async (e) => {
     await saveSettings({ autoSort: e.target.checked });
     settings.autoSort = e.target.checked;
+    renderAutoWhich();
   };
+
+  for (const b of document.querySelectorAll("#auto-seg button")) {
+    b.onclick = async () => {
+      settings.autoSortRead = b.dataset.read === "true";
+      renderAutoWhich();
+      await saveSettings({ autoSortRead: settings.autoSortRead });
+    };
+  }
 
   $("learn").onclick = () => {
     $("learn").textContent = "Learning…";
