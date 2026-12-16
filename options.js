@@ -3,6 +3,7 @@ import { DEFAULT_CATEGORIES, CATEGORY_PALETTE } from "./src/categories.js";
 import { OPENAI_MODELS, ANTHROPIC_MODELS } from "./src/aiClient.js";
 import { loadModel, loadStats, forgetEverything } from "./src/learning.js";
 import { BUILD_ID } from "./src/buildId.js";
+import { KNOWN_MODELS, clearUsage, formatCost, loadUsage, modelInfo, summarize } from "./src/usage.js";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -57,12 +58,17 @@ function money(x) {
 
 // ---------------------------------------------------------------------- tabs
 
+function showTab(name) {
+  const tab = document.querySelector(`.tabs button[data-tab="${name}"]`);
+  if (!tab) return;
+  for (const t of document.querySelectorAll(".tabs button")) t.setAttribute("aria-selected", String(t === tab));
+  for (const p of document.querySelectorAll(".panel")) p.hidden = p.dataset.panel !== name;
+  if (name === "learning") renderLearning();
+  if (name === "usage") renderUsage();
+}
+
 for (const tab of document.querySelectorAll(".tabs button")) {
-  tab.onclick = () => {
-    for (const t of document.querySelectorAll(".tabs button")) t.setAttribute("aria-selected", String(t === tab));
-    for (const p of document.querySelectorAll(".panel")) p.hidden = p.dataset.panel !== tab.dataset.tab;
-    if (tab.dataset.tab === "learning") renderLearning();
-  };
+  tab.onclick = () => showTab(tab.dataset.tab);
 }
 
 // ------------------------------------------------------------------------ AI
@@ -324,3 +330,220 @@ renderAi();
 renderCategories();
 const { jobStatus } = await chrome.storage.local.get("jobStatus");
 renderJob(jobStatus);
+
+// --------------------------------------------------------------------- usage
+
+// Each model keeps its own colour (by its place in the model list), so a
+// filter never repaints the others. Light and dark steps are both checked
+// for colour-blind separation against this page's surfaces.
+const SERIES_LIGHT = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const SERIES_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+
+function modelColor(id) {
+  const i = KNOWN_MODELS.findIndex((m) => m.id === id);
+  const series = darkQuery.matches ? SERIES_DARK : SERIES_LIGHT;
+  return i >= 0 && i < series.length ? series[i] : "#8a93a6";
+}
+const modelName = (id) => modelInfo(id)?.name || id;
+const providerName = (p) => (p === "anthropic" ? "Anthropic" : p === "openai" ? "OpenAI" : p || "");
+const RANGE_TEXT = { "7d": "Last 7 days", "30d": "Last 30 days", month: "This month", all: "All time" };
+const usageView = { model: "all", range: "30d" };
+
+async function renderUsage() {
+  const log = await loadUsage();
+  const view = summarize(log, usageView);
+
+  // Model filter: every model ever used, plus the one picked now.
+  const select = $("u-model");
+  const ids = [...new Set([...view.modelsEverUsed, currentModelId()])];
+  const wanted = ["all", ...ids];
+  if ([...select.options].map((o) => o.value).join() !== wanted.join()) {
+    select.replaceChildren(
+      el("option", { value: "all", textContent: "All models" }),
+      ...ids.map((id) => el("option", { value: id, textContent: modelName(id) })),
+    );
+  }
+  select.value = usageView.model;
+  for (const b of document.querySelectorAll("#u-range button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.range === usageView.range));
+  }
+
+  const t = view.totals;
+  $("u-cost").textContent = formatCost(t.cost);
+  $("u-cost-sub").textContent = `${RANGE_TEXT[usageView.range]} · ${usageView.model === "all" ? "All models" : modelName(usageView.model)}`;
+  $("u-emails").textContent = t.emails.toLocaleString();
+  $("u-requests").textContent = t.requests.toLocaleString();
+  $("u-input").textContent = t.input.toLocaleString();
+  $("u-output").textContent = t.output.toLocaleString();
+
+  const empty = t.requests === 0;
+  $("u-empty").hidden = !empty;
+  $("u-table").hidden = empty;
+  renderUsageChart(view, empty);
+
+  $("u-legend").replaceChildren(
+    ...(view.models.length > 1 ? view.models : []).map((m) =>
+      el("li", {}, el("span", { className: "u-dot", style: `background:${modelColor(m.model)}` }), modelName(m.model)),
+    ),
+  );
+
+  const tbody = $("u-table").querySelector("tbody");
+  tbody.replaceChildren(
+    ...view.models.map((m) =>
+      el(
+        "tr",
+        {},
+        el("td", {}, el("span", { className: "m-cell" },
+          el("span", { className: "u-dot", style: `background:${modelColor(m.model)}` }),
+          el("span", {}, modelName(m.model), " ", el("span", { className: "m-prov", textContent: providerName(m.provider) })))),
+        el("td", { textContent: m.requests.toLocaleString() }),
+        el("td", { textContent: m.emails.toLocaleString() }),
+        el("td", { textContent: m.input.toLocaleString() }),
+        el("td", { textContent: m.output.toLocaleString() }),
+        el("td", { textContent: formatCost(m.cost) }),
+      ),
+    ),
+  );
+  let foot = $("u-table").querySelector("tfoot");
+  if (!foot) $("u-table").append((foot = el("tfoot")));
+  foot.replaceChildren(
+    ...(view.models.length > 1
+      ? [el("tr", {},
+          el("td", { textContent: "Total" }),
+          el("td", { textContent: t.requests.toLocaleString() }),
+          el("td", { textContent: t.emails.toLocaleString() }),
+          el("td", { textContent: t.input.toLocaleString() }),
+          el("td", { textContent: t.output.toLocaleString() }),
+          el("td", { textContent: formatCost(t.cost) }))]
+      : []),
+  );
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+const svgEl = (tag, attrs = {}) => {
+  const n = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+};
+const shortDay = (day) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+};
+
+function niceMax(x) {
+  if (x <= 0) return 0.001;
+  const p = 10 ** Math.floor(Math.log10(x));
+  for (const s of [1, 2, 2.5, 5, 10]) if (x <= s * p) return s * p;
+  return 10 * p;
+}
+
+function renderUsageChart(view, empty) {
+  const host = $("u-chart");
+  const tip = $("u-tip");
+  tip.hidden = true;
+  const days = view.days;
+  const W = Math.max(320, host.clientWidth || 680), H = 180, left = 56, bottom = 22, top = 8;
+  const plotW = W - left, plotH = H - top - bottom;
+  const max = niceMax(Math.max(0, ...days.map((d) => d.cost)));
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img",
+    "aria-label": `Daily AI cost, ${RANGE_TEXT[usageView.range].toLowerCase()}. Exact figures are in the table below.` });
+
+  for (let i = 0; i <= 2; i++) {
+    const v = (max * i) / 2;
+    const y = top + plotH - (plotH * i) / 2;
+    svg.append(svgEl("line", { class: "grid", x1: left, x2: W, y1: y, y2: y }));
+    const label = svgEl("text", { class: "axis", x: left - 8, y: y + 4, "text-anchor": "end" });
+    label.textContent = i === 0 ? "$0" : formatCost(v);
+    svg.append(label);
+  }
+
+  const slot = plotW / Math.max(days.length, 1);
+  const barW = Math.max(2, Math.min(28, slot - 2));
+  const order = view.models.map((m) => m.model).reverse(); // biggest at the bottom
+  days.forEach((d, i) => {
+    const x = left + i * slot + (slot - barW) / 2;
+    let y = top + plotH;
+    const parts = order.filter((id) => d.byModel[id] > 0);
+    parts.forEach((id, j) => {
+      const h = Math.max(1, (d.byModel[id] / max) * plotH);
+      y -= h;
+      const isTop = j === parts.length - 1;
+      const r = isTop ? Math.min(4, barW / 2, h) : 0;
+      // Square bottom, rounded top only on the top segment.
+      const path = r
+        ? `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + barW - r}Q${x + barW},${y} ${x + barW},${y + r}V${y + h}Z`
+        : `M${x},${y + h}V${y}H${x + barW}V${y + h}Z`;
+      svg.append(svgEl("path", { d: path, class: "seg-fill", fill: modelColor(id) }));
+    });
+
+    const hit = svgEl("rect", { class: "hit", x: left + i * slot, y: top, width: slot, height: plotH });
+    hit.addEventListener("mouseenter", () => showTip(d, i, slot, left, W));
+    hit.addEventListener("mouseleave", () => (tip.hidden = true));
+    svg.append(hit);
+  });
+
+  const labelIdx = days.length <= 1 ? [0] : [0, Math.floor((days.length - 1) / 2), days.length - 1];
+  for (const i of [...new Set(labelIdx)]) {
+    if (!days[i]) continue;
+    const anchor = i === 0 && days.length > 1 ? "start" : i === days.length - 1 && days.length > 1 ? "end" : "middle";
+    const x = anchor === "start" ? left : anchor === "end" ? W : left + i * slot + slot / 2;
+    const t = svgEl("text", { class: "axis", x, y: H - 4, "text-anchor": anchor });
+    t.textContent = shortDay(days[i].day);
+    svg.append(t);
+  }
+
+  host.replaceChildren(svg);
+  host.style.opacity = empty ? "0.5" : "1";
+
+  function showTip(d, i, slotW, leftPad, width) {
+    const rows = view.models.filter((m) => d.byModel[m.model] > 0);
+    tip.replaceChildren(
+      el("div", { className: "t-day", textContent: shortDay(d.day) }),
+      ...(rows.length
+        ? rows.map((m) => el("div", { className: "t-row" },
+            el("span", { className: "u-dot", style: `background:${modelColor(m.model)}` }),
+            el("span", { textContent: modelName(m.model) }),
+            el("span", { textContent: formatCost(d.byModel[m.model]) })))
+        : [el("div", { className: "t-row" }, el("span", { textContent: "No AI calls" }), el("span", { textContent: "$0.00" }))]),
+    );
+    tip.hidden = false;
+    const box = host.getBoundingClientRect();
+    const cx = ((leftPad + i * slotW + slotW / 2) / width) * box.width;
+    const tw = tip.offsetWidth;
+    tip.style.left = `${Math.min(Math.max(0, cx - tw / 2), box.width - tw)}px`;
+    tip.style.top = `-${tip.offsetHeight + 6}px`;
+  }
+}
+
+$("u-model").onchange = (e) => {
+  usageView.model = e.target.value;
+  renderUsage();
+};
+for (const b of document.querySelectorAll("#u-range button")) {
+  b.onclick = () => {
+    usageView.range = b.dataset.range;
+    renderUsage();
+  };
+}
+$("u-clear").onclick = async () => {
+  const ok = await confirmDialog("Clear usage history?", "This removes GroupMail's record of past AI costs on this computer. It doesn't change anything with Anthropic or OpenAI.", "Clear history");
+  if (!ok) return;
+  await clearUsage();
+  renderUsage();
+  toast("Cleared");
+};
+let resizeTimer;
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (!document.querySelector('[data-panel="usage"]').hidden) renderUsage();
+  }, 150);
+});
+darkQuery.addEventListener("change", () => {
+  if (!document.querySelector('[data-panel="usage"]').hidden) renderUsage();
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.usageLog && !document.querySelector('[data-panel="usage"]').hidden) renderUsage();
+});
+if (location.hash === "#usage") showTab("usage");

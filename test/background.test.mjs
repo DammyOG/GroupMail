@@ -83,6 +83,15 @@ test("with a key, unsure emails go to the AI in one batched request", async () =
   assert.deepEqual(byId.m2, ["GroupMail/Promotions"]);
   assert.deepEqual(byId.m4, ["GroupMail/Personal"]);
   assert.deepEqual(byId.m5, ["GroupMail/Newsletters"]);
+
+  // The call's cost is recorded against the model that made it.
+  const { usageLog } = await chrome.storage.local.get("usageLog");
+  assert.equal(usageLog.length, 1);
+  assert.equal(usageLog[0].model, "claude-haiku-5-5");
+  assert.equal(usageLog[0].requests, 1);
+  assert.equal(usageLog[0].input, 500);
+  assert.equal(usageLog[0].output, 40);
+  assert.ok(Math.abs(usageLog[0].cost - (500 * 0.1 + 40 * 0.5) / 1e6) < 1e-12);
 });
 
 test("it remembers senders, so a repeat sender skips the AI", async () => {

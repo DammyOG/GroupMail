@@ -23,6 +23,7 @@
 
     <nav class="tabs" role="tablist">
       <button role="tab" data-tab="ai" aria-selected="true">AI model</button>
+      <button role="tab" data-tab="usage" aria-selected="false">Usage</button>
       <button role="tab" data-tab="categories" aria-selected="false">Categories</button>
       <button role="tab" data-tab="learning" aria-selected="false">Learning</button>
       <button role="tab" data-tab="cleanup" aria-selected="false">Clean up</button>
@@ -84,6 +85,55 @@
           <button type="button" class="link" id="reset-cats">Reset to defaults</button>
         </div>
         <p class="hint">Renaming a category starts a new label; emails already in the old one stay there.</p>
+      </div>
+    </section>
+
+    <!-- Usage ------------------------------------------------------->
+    <section class="panel" data-panel="usage" hidden>
+      <div class="card block">
+        <div class="u-head">
+          <h2>AI usage and cost</h2>
+          <div class="u-filters">
+            <select id="u-model" aria-label="Model"><option value="all">All models</option></select>
+            <div class="seg" id="u-range" role="group" aria-label="Time range">
+              <button type="button" data-range="7d" aria-pressed="false">7 days</button>
+              <button type="button" data-range="30d" aria-pressed="true">30 days</button>
+              <button type="button" data-range="month" aria-pressed="false">This month</button>
+              <button type="button" data-range="all" aria-pressed="false">All time</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="u-hero">
+          <div>
+            <div class="muted small">Total cost</div>
+            <div class="u-cost" id="u-cost">$0.00</div>
+            <div class="muted small" id="u-cost-sub">Last 30 days · All models</div>
+          </div>
+          <div class="u-tiles">
+            <div class="tile"><div class="u-num" id="u-emails">0</div><div class="muted small">emails sent to AI</div></div>
+            <div class="tile"><div class="u-num" id="u-requests">0</div><div class="muted small">requests</div></div>
+            <div class="tile"><div class="u-num" id="u-input">0</div><div class="muted small">input tokens</div></div>
+            <div class="tile"><div class="u-num" id="u-output">0</div><div class="muted small">output tokens</div></div>
+          </div>
+        </div>
+
+        <div class="u-chart-wrap">
+          <div class="u-chart" id="u-chart"></div>
+          <div class="u-tip" id="u-tip" hidden></div>
+        </div>
+        <ul class="u-legend" id="u-legend"></ul>
+        <p class="u-empty muted small" id="u-empty" hidden>No AI calls in this range. GroupMail only calls the AI for emails it can't sort on this computer, and those are free.</p>
+
+        <table class="u-table" id="u-table">
+          <thead><tr><th>Model</th><th>Requests</th><th>Emails</th><th>Input</th><th>Output</th><th>Cost</th></tr></thead>
+          <tbody></tbody>
+        </table>
+
+        <p class="hint">Costs are estimates from each model's published price per million tokens when the call was made. Your Anthropic or OpenAI billing page has the exact amount.</p>
+        <div class="row-actions">
+          <button type="button" class="btn" id="u-clear">Clear usage history</button>
+        </div>
       </div>
     </section>
 

@@ -119,6 +119,10 @@ unsure of wait until you add one.
 - Leave **Sort new mail automatically** on to sort new mail every 15
   minutes. Pick **Read and unread** (the default) to include emails you
   opened in the last 2 days, or **Unread only**.
+- See what the AI has cost in Settings → **Usage**: a running total, a
+  daily chart, and a breakdown you can filter by model and time range.
+  The popup shows the total too. Costs are estimates from each model's
+  published price; your Anthropic or OpenAI billing page has the exact amount.
 - To fix a mistake, move the email to the right GroupMail label in Gmail.
 - Upgrading from version 1? Settings → **Clean up** finds the old
   top-level labels so you can delete the ones you don't want.
