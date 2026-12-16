@@ -1,119 +1,69 @@
-/* Apply full viewport height and width for centering */
-body {
-    width: 420px;
-    min-height: 220px;
-    margin: 0;
-    padding: 10px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    font-family: Arial, sans-serif;
-    background-color: #f5eded; /* Optional background color */
+body { width: 360px; padding: 14px; }
+
+.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.brand { display: flex; align-items: center; gap: 9px; }
+.brand-name { font-weight: 700; font-size: 15.5px; letter-spacing: -0.01em; }
+
+main { display: flex; flex-direction: column; gap: 10px; }
+
+.hero { padding: 18px; }
+.hero h1 { font-size: 18px; line-height: 1.25; margin: 0 0 6px; letter-spacing: -0.01em; }
+.hero p { margin: 0 0 14px; color: var(--text-2); }
+.hero .fine { margin: 10px 0 0; font-size: 12px; color: var(--text-3); text-align: center; }
+
+.chips { list-style: none; padding: 0; margin: 0 0 16px; display: flex; flex-wrap: wrap; gap: 6px; }
+.chips li {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--surface-2); border-radius: 999px; padding: 4px 10px;
+  font-size: 12px; font-weight: 500; color: var(--text-2);
 }
 
-/* Center the container for buttons */
-.container {
-    margin: 5px;
-    padding: 5px;
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    justify-content: center;
-    align-items: center;
-    gap: 10px; /* Space between buttons */
-}
+.greeting { margin: 2px 2px 0; font-size: 15px; font-weight: 600; }
 
-#message {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    margin-bottom: 5px;
+.stats { padding: 14px 14px 12px; }
+.stats-top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
+.big { font-size: 28px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.1; }
+.local-pill {
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 999px;
 }
+.bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--surface-2); gap: 2px; }
+.bar span { height: 100%; min-width: 3px; }
+.legend { list-style: none; padding: 0; margin: 10px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; }
+.legend li { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-2); min-width: 0; }
+.legend li .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend li .count { margin-left: auto; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.empty { margin: 8px 0 0; }
 
-/* Button styling */
-button {
-    padding: 10px 20px;
-    font-size: 16px;
-    border: none;
-    border-radius: 5px;
-    cursor: pointer;
-    background-color: #4285f4;
-    color: white;
-    transition: background-color 0.3s ease;
-}
+.sorter { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.limit-row { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-weight: 500; }
+.stepper { display: flex; align-items: center; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.stepper input { width: 66px; border: none; border-radius: 0; text-align: center; padding: 7px 4px; font-weight: 600; -moz-appearance: textfield; }
+.stepper input::-webkit-outer-spin-button, .stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.stepper .icon-btn { border-radius: 0; width: 30px; height: 34px; font-size: 16px; }
 
-button:disabled {
-    background-color: #b0bec5; /* Disabled button color */
-    cursor: not-allowed;
+.progress-track { height: 6px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }
+.progress-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  border-radius: 999px; transition: width 0.4s ease;
 }
+.progress.indeterminate .progress-fill { width: 35%; animation: slide 1.2s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+.progress-text { display: flex; justify-content: space-between; margin-top: 6px; color: var(--text-2); }
 
-button:hover:not(:disabled) {
-    background-color: #357ae8;
+.status {
+  font-size: 13px; padding: 9px 11px; border-radius: var(--radius-sm);
+  background: var(--surface-2); color: var(--text-2);
+  display: flex; gap: 8px; align-items: center; justify-content: space-between;
 }
+.status.ok { background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); }
+.status.warn { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
+.status.error { background: var(--danger-soft); color: var(--danger); }
+.status .when { color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.status .btn { padding: 6px 10px; font-size: 12px; }
 
-/* Style for the heading */
-h1 {
-    margin-bottom: 10px;
-    font-size: 24px;
-    color: #333;
-    text-align: center;
-}
+.auto { padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.auto-title { font-weight: 600; font-size: 13.5px; }
 
-h2 {
-    margin-bottom: 5px;
-    font-size: 18px;
-    color: #333;
-}
-
-/* Run options (scope + how far back), shown only once signed in. */
-.options {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    align-items: center;
-    gap: 8px 10px;
-    width: 100%;
-    box-sizing: border-box;
-    margin-bottom: 10px;
-    padding: 10px 12px;
-    border-radius: 5px;
-    background-color: #fff;
-    font-size: 14px;
-    color: #333;
-}
-
-.options label {
-    white-space: nowrap;
-}
-
-.options select,
-.options input {
-    padding: 6px 8px;
-    font-size: 14px;
-    font-family: inherit;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    background-color: #fff;
-    color: #333;
-}
-
-.options select {
-    width: 100%;
-}
-
-.limit-field {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-
-.limit-field input {
-    width: 80px;
-}
-
-.options :disabled {
-    background-color: #eceff1;
-    color: #78909c;
-    cursor: not-allowed;
-}
+.foot { display: flex; justify-content: center; gap: 8px; padding: 2px 0 0; }

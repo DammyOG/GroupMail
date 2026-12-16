@@ -1,483 +1,483 @@
 import {
   addLabelToEmails,
   createLabel,
+  deleteLabel,
   getEmailDetails,
   getEmails,
   getGmailService,
+  getLabelCount,
   listLabels,
+  listMessageIdsByLabel,
+  removeLabelFromEmails,
 } from "./src/gmail_api.js";
-import { suggestLabel } from "./src/labelProvider.js";
-import { FALLBACK_LABEL } from "./src/labels.js";
-import { getSettings, hasActiveProviderKey } from "./src/storage.js";
 import {
-  getProcessedEmailIds,
-  addProcessedEmailIds,
-  clearProcessedEmailIds,
-} from "./src/processedIds.js";
+  LABEL_PREFIX,
+  LEGACY_LABEL_NAMES,
+  categoryFromLabelName,
+  gmailLabelName,
+  isGroupMailLabelName,
+} from "./src/categories.js";
+import { toEmail } from "./src/emailFeatures.js";
+import { applyRules } from "./src/rules.js";
+import { learn, predictLocal, unlearn } from "./src/localModel.js";
+import { classifyWithAi, hasAiKey } from "./src/aiClient.js";
+import { getSettings } from "./src/settings.js";
+import { addStats, loadDecisions, loadModel, recordDecisions, saveModel } from "./src/learning.js";
+import { addProcessedEmailIds, clearProcessedEmailIds, getProcessedEmailIds } from "./src/processedIds.js";
 import { BUILD_ID } from "./src/buildId.js";
-import {
-  DEFAULT_LIMIT,
-  DEFAULT_SCOPE,
-  normalizeLimit,
-  normalizeScope,
-  queryForScope,
-} from "./src/jobOptions.js";
+import { DEFAULT_LIMIT, DEFAULT_SCOPE, normalizeLimit, normalizeScope, queryForScope } from "./src/jobOptions.js";
 
-// How many emails to classify concurrently. Each one costs a metadata
-// fetch plus one small model call; Gmail's per-user quota and both
-// providers' rate limits absorb this comfortably, and 429s are retried
-// with backoff rather than avoided by going slowly.
-const BATCH_SIZE = 15;
+// Emails fetched and sorted per round. Matches the AI batch size, so each
+// round costs at most one AI request.
+const CHUNK_SIZE = 20;
+
+// How often the background sort also checks for emails the user re-filed.
+const FIX_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 function setJobStatus(status) {
-  // A finished status is kept so the popup can show the outcome of a run
-  // that ended while it was closed. Stamping it lets the popup say how
-  // old it is, so a past failure doesn't read as a live one.
+  // A finished status is kept so the popup can show how the last run went.
   const stamped = status.running ? status : { ...status, finishedAt: Date.now() };
-
-  return new Promise((resolve) => {
-    chrome.storage.local.set({ jobStatus: stamped }, resolve);
-  });
+  return chrome.storage.local.set({ jobStatus: stamped });
 }
+
+// ---------------------------------------------------------------------
+// Gmail labels
+// ---------------------------------------------------------------------
 
 async function buildLabelCache(authToken) {
   const labels = await listLabels(authToken);
   return new Map(labels.map((label) => [label.name, label.id]));
 }
 
-// In-flight label creations, keyed by label name. Shared across jobs so
-// the auto-poll and a manual job can't both POST the same brand-new
-// label and have Gmail reject the loser.
+// Shared across jobs so the background sort and a manual run can't both
+// create the same new label.
 const labelCreationsInFlight = new Map();
 
-async function resolveLabelId(authToken, labelCache, labelName) {
-  if (labelCache.has(labelName)) return labelCache.get(labelName);
-
-  if (!labelCreationsInFlight.has(labelName)) {
-    labelCreationsInFlight.set(labelName, createLabelIfMissing(authToken, labelName));
-  }
-
+async function createLabelIfMissing(authToken, labelName, color) {
   try {
-    const labelId = await labelCreationsInFlight.get(labelName);
-    labelCache.set(labelName, labelId);
-    return labelId;
+    return (await createLabel(authToken, labelName, color)).id;
+  } catch (error) {
+    if (error.alreadyExists) {
+      const existing = (await listLabels(authToken)).find((l) => l.name === labelName);
+      if (existing) return existing.id;
+    }
+    // A colour Gmail won't take shouldn't cost the user their label.
+    if (error.nameRejected && color) return (await createLabel(authToken, labelName)).id;
+    throw error;
+  }
+}
+
+async function resolveLabelId(authToken, labelCache, labelName, color) {
+  if (labelCache.has(labelName)) return labelCache.get(labelName);
+  if (!labelCreationsInFlight.has(labelName)) {
+    labelCreationsInFlight.set(labelName, createLabelIfMissing(authToken, labelName, color));
+  }
+  try {
+    const id = await labelCreationsInFlight.get(labelName);
+    labelCache.set(labelName, id);
+    return id;
   } finally {
     labelCreationsInFlight.delete(labelName);
   }
 }
 
-// Names Gmail has refused outright this session. Remembered so a whole
-// job doesn't re-attempt a creation that cannot succeed, once per batch.
-const rejectedLabelNames = new Set();
-
-// Gmail reserves a set of label names (Spam, Important, Inbox and
-// friends) and rejects any attempt to create a user label using one. The
-// taxonomy avoids the ones we know about, but rather than lose those
-// emails to a failed creation, anything Gmail refuses falls back to the
-// generic label.
-async function resolveLabelIdOrFallback(authToken, labelCache, labelName) {
-  if (rejectedLabelNames.has(labelName)) {
-    return resolveLabelId(authToken, labelCache, FALLBACK_LABEL);
-  }
-
-  try {
-    return await resolveLabelId(authToken, labelCache, labelName);
-  } catch (error) {
-    if (!error.nameRejected) throw error;
-
-    rejectedLabelNames.add(labelName);
-    console.warn(
-      `Gmail will not accept a label named "${labelName}" (likely reserved); ` +
-        `using "${FALLBACK_LABEL}" for these emails instead.`
-    );
-    return resolveLabelId(authToken, labelCache, FALLBACK_LABEL);
-  }
+async function resolveCategoryLabelId(authToken, labelCache, category) {
+  // The parent comes first so Gmail shows every category nested under it.
+  await resolveLabelId(authToken, labelCache, LABEL_PREFIX);
+  const color = category.color && category.textColor
+    ? { backgroundColor: category.color, textColor: category.textColor }
+    : undefined;
+  return resolveLabelId(authToken, labelCache, gmailLabelName(category.name), color);
 }
 
-async function createLabelIfMissing(authToken, labelName) {
-  try {
-    const created = await createLabel(authToken, labelName);
-    return created.id;
-  } catch (error) {
-    if (!error.alreadyExists) throw error;
-
-    const existing = (await listLabels(authToken)).find((l) => l.name === labelName);
-    if (!existing) throw error;
-    return existing.id;
+function groupMailLabelIds(labelCache) {
+  const ids = new Map();
+  for (const [name, id] of labelCache) {
+    const category = categoryFromLabelName(name);
+    if (category) ids.set(id, category);
   }
+  return ids;
 }
 
-// Classifies one email without touching Gmail's label state — applying
-// the labels is deferred so a whole batch can go up in one batchModify
-// call per label instead of one modify call per email.
-async function classifyEmail(authToken, emailId) {
-  const email = await getEmailDetails(authToken, emailId);
-  return { id: emailId, label: await suggestLabel(email) };
+// ---------------------------------------------------------------------
+// Sorting
+// ---------------------------------------------------------------------
+
+function isKeyProblem(error) {
+  return /api key|workspace id/i.test(error?.message || "");
 }
 
-// Classifies `emails` concurrently, then applies the results grouped by
-// label. Returns the IDs that made it all the way through, so callers
-// only ever mark genuinely-labeled mail as processed.
-async function labelEmailBatch(authToken, emails, labelCache) {
-  const classified = await Promise.all(
-    emails.map(async (email) => {
-      try {
-        return await classifyEmail(authToken, email.id);
-      } catch (error) {
-        console.error(`Error classifying email ${email.id}:`, error);
-        return { id: email.id, error };
-      }
-    })
+// Sorts one chunk of message ids end to end and returns what happened.
+async function sortChunk(authToken, ids, ctx) {
+  const { settings, categories, model, labelCache } = ctx;
+  const categoryNames = categories.map((c) => c.name);
+  const existingGroupMail = groupMailLabelIds(labelCache);
+
+  const details = await Promise.all(
+    ids.map((id) => getEmailDetails(authToken, id).catch((error) => ({ id, error })))
   );
 
-  const idsByLabel = new Map();
-  for (const result of classified) {
-    if (result.error) continue;
-    if (!idsByLabel.has(result.label)) idsByLabel.set(result.label, []);
-    idsByLabel.get(result.label).push(result.id);
-  }
+  const decided = []; // { id, email, category, source, learnIt }
+  const unsure = []; // { id, email }
+  const alreadySorted = [];
+  let failed = 0;
 
-  const labeledIds = [];
-  for (const [labelName, ids] of idsByLabel) {
-    try {
-      const labelId = await resolveLabelIdOrFallback(authToken, labelCache, labelName);
-      await addLabelToEmails(authToken, ids, labelId);
-      labeledIds.push(...ids);
-    } catch (error) {
-      console.error(`Error applying label "${labelName}":`, error);
+  for (const d of details) {
+    if (d.error) { failed++; continue; }
+    if (d.labelIds.some((labelId) => existingGroupMail.has(labelId))) {
+      alreadySorted.push(d.id);
+      continue;
+    }
+    const email = toEmail(d);
+    const p = predictLocal(model, email, categoryNames, applyRules);
+    if (!p.needsAi) {
+      // Only rules are new evidence; learning from the model's own guesses
+      // would just reinforce its mistakes.
+      decided.push({ id: d.id, email, category: p.label, source: p.source, learnIt: p.source.startsWith("rule:") });
+    } else {
+      unsure.push({ id: d.id, email });
     }
   }
 
-  const firstError = classified.find((result) => result.error)?.error;
-  return { labeledIds, failed: emails.length - labeledIds.length, firstError };
+  let aiError = null;
+  let usage = { input: 0, output: 0 };
+  let leftForAi = 0;
+  if (unsure.length) {
+    if (hasAiKey(settings)) {
+      try {
+        const result = await classifyWithAi(unsure.map((u) => u.email), settings, categories);
+        usage = result.usage;
+        result.labels.forEach((label, i) => {
+          const u = unsure[i];
+          if (label) decided.push({ id: u.id, email: u.email, category: label, source: "ai", learnIt: true });
+          else leftForAi++;
+        });
+      } catch (error) {
+        aiError = error;
+        leftForAi += unsure.length;
+      }
+    } else {
+      leftForAi += unsure.length;
+    }
+  }
+
+  // Apply: one Gmail call per category.
+  const byCategory = new Map();
+  for (const d of decided) {
+    if (!byCategory.has(d.category)) byCategory.set(d.category, []);
+    byCategory.get(d.category).push(d);
+  }
+  const labeled = [];
+  for (const [name, items] of byCategory) {
+    const category = categories.find((c) => c.name === name);
+    try {
+      const labelId = await resolveCategoryLabelId(authToken, labelCache, category);
+      await addLabelToEmails(authToken, items.map((d) => d.id), labelId);
+      labeled.push(...items);
+    } catch (error) {
+      console.error(`Could not apply ${name}:`, error);
+      failed += items.length;
+    }
+  }
+
+  for (const d of labeled) if (d.learnIt) learn(model, d.email, d.category);
+
+  await recordDecisions(labeled.map((d) => [d.id, { c: d.category, l: d.learnIt }]));
+  await addProcessedEmailIds([...labeled.map((d) => d.id), ...alreadySorted]);
+  const counts = {};
+  for (const d of labeled) counts[d.category] = (counts[d.category] || 0) + 1;
+  await addStats({
+    total: labeled.length,
+    ai: labeled.filter((d) => d.source === "ai").length,
+    local: labeled.filter((d) => d.source !== "ai").length,
+    aiInputTokens: usage.input,
+    aiOutputTokens: usage.output,
+    byCategory: counts,
+  });
+
+  return { labeled: labeled.length, failed, leftForAi, alreadySorted: alreadySorted.length, aiError };
+}
+
+async function makeContext(authToken) {
+  const settings = await getSettings();
+  return {
+    settings,
+    categories: settings.categories,
+    model: await loadModel(),
+    labelCache: await buildLabelCache(authToken),
+  };
 }
 
 // ---------------------------------------------------------------------
-// Periodic background auto-poll (chrome.alarms)
+// Learning from the user's own fixes
 // ---------------------------------------------------------------------
 
-async function pollForNewEmails(authToken) {
+// Finds emails in GroupMail labels that GroupMail didn't put there (the
+// user moved or labeled them), and learns the user's answer.
+async function learnFromFixes(authToken, { perLabel = 300 } = {}) {
+  const ctx = await makeContext(authToken);
+  const decisions = await loadDecisions();
+  const groupMail = groupMailLabelIds(ctx.labelCache);
+  const categoryNames = new Set(ctx.categories.map((c) => c.name));
+  const changed = [];
+
+  for (const [labelId, category] of groupMail) {
+    if (!categoryNames.has(category)) continue;
+    const ids = await listMessageIdsByLabel(authToken, labelId, perLabel);
+    for (const id of ids) {
+      const previous = decisions[id];
+      if (previous?.c === category) continue;
+      const details = await getEmailDetails(authToken, id).catch(() => null);
+      if (!details) continue;
+      // Only trust an email that now sits in exactly one GroupMail label.
+      if (details.labelIds.filter((l) => groupMail.has(l)).length !== 1) continue;
+      const email = toEmail(details);
+      if (previous?.l) unlearn(ctx.model, email, previous.c);
+      learn(ctx.model, email, category);
+      changed.push([id, { c: category, l: true }]);
+    }
+  }
+
+  await saveModel(ctx.model);
+  await recordDecisions(changed);
+  await addStats({ fixesLearned: changed.length });
+  await chrome.storage.local.set({ lastFixCheck: Date.now() });
+  return changed.length;
+}
+
+// ---------------------------------------------------------------------
+// Background sort of new mail (chrome.alarms)
+// ---------------------------------------------------------------------
+
+let backgroundSortInProgress = false;
+
+async function sortNewMail(authToken) {
+  if (backgroundSortInProgress || manualSortInProgress) return;
+  const settings = await getSettings();
+  if (!settings.autoSort) return;
+
+  backgroundSortInProgress = true;
   try {
-    const settings = await getSettings();
-    if (!hasActiveProviderKey(settings)) {
-      console.log("No API key configured yet; skipping auto-poll.");
-      return;
+    const { lastFixCheck = 0 } = await chrome.storage.local.get("lastFixCheck");
+    if (Date.now() - lastFixCheck > FIX_CHECK_INTERVAL_MS) {
+      await learnFromFixes(authToken, { perLabel: 100 }).catch((e) => console.warn("Fix check failed:", e));
     }
 
-    // The poll is for mail that just arrived, so it stays unread-only no
-    // matter what scope the user picked for manual runs.
-    const messages = await getEmails(authToken, {
-      query: queryForScope("unread"),
-      limit: DEFAULT_LIMIT,
-    });
-    if (messages.length === 0) {
-      console.log("No new unread emails found.");
-      return;
+    // New mail only, whatever scope the user picked for manual runs.
+    const messages = await getEmails(authToken, { query: queryForScope("unread"), limit: DEFAULT_LIMIT });
+    const processed = await getProcessedEmailIds();
+    const ids = messages.map((m) => m.id).filter((id) => !processed.has(id));
+    if (!ids.length) return;
+
+    const ctx = await makeContext(authToken);
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const result = await sortChunk(authToken, ids.slice(i, i + CHUNK_SIZE), ctx);
+      await saveModel(ctx.model);
+      if (result.aiError && isKeyProblem(result.aiError)) break;
     }
-
-    const processedEmailIds = await getProcessedEmailIds();
-    const unprocessed = messages.filter((m) => !processedEmailIds.has(m.id));
-    if (unprocessed.length === 0) return;
-
-    const labelCache = await buildLabelCache(authToken);
-
-    for (let i = 0; i < unprocessed.length; i += BATCH_SIZE) {
-      const batch = unprocessed.slice(i, i + BATCH_SIZE);
-      const { labeledIds } = await labelEmailBatch(authToken, batch, labelCache);
-
-      // Only successes are recorded. Anything that failed stays
-      // unprocessed so the next poll picks it up again.
-      await addProcessedEmailIds(labeledIds);
-    }
+    await chrome.storage.local.set({ lastBackgroundSort: Date.now() });
   } catch (error) {
-    console.error("Error polling for new emails:", error);
+    console.error("Background sort failed:", error);
+  } finally {
+    backgroundSortInProgress = false;
   }
 }
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("firstOn", { when: Date.now() + 60000 });
   chrome.alarms.create("pollEmails", { periodInMinutes: 15 });
-  // Chrome forcibly recycles the service worker roughly every 30s of
-  // activity, which can cut a big manual job off mid-batch. This alarm
-  // wakes up about once a minute and silently continues any job that
-  // got interrupted, so the user never has to babysit or re-click.
+  // Chrome recycles the service worker after ~30s of activity; this wakes
+  // once a minute and carries on any job that was cut off.
   chrome.alarms.create("resumeJobs", { periodInMinutes: 1 });
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === "pollEmails" || alarm.name === "firstOn") {
     try {
-      const authToken = await getGmailService(false);
-      await pollForNewEmails(authToken);
+      await sortNewMail(await getGmailService(false));
     } catch (error) {
-      console.log("Skipping auto-poll (not signed in):", error.message);
+      console.log("Skipping background sort (not signed in):", error.message);
     }
   }
 
   if (alarm.name === "resumeJobs") {
-    chrome.storage.local.get("jobStatus", (result) => {
-      const status = result.jobStatus;
-      if (!status || !status.running) return;
-
-      // If `running` is still true here, the worker that was processing
-      // this job got killed before it could write a final status update
-      // (in-memory guard flags reset to false on every fresh worker
-      // spin-up, so a stale `running: true` is how we detect this).
-      if (status.jobType === "GROUP" && !groupingInProgress) {
-        runGroupingJob(status.scope ?? DEFAULT_SCOPE, status.limit ?? DEFAULT_LIMIT);
-      } else if (status.jobType === "CLEAR" && !clearInProgress) {
-        runClearJob(status.maxLabelsToClear ?? 250, status.maxEmailsPerLabel ?? 100);
-      }
-    });
+    const { jobStatus: status } = await chrome.storage.local.get("jobStatus");
+    if (!status?.running) return;
+    // `running` still true with no job in this worker means the worker was
+    // recycled mid-job.
+    if (status.jobType === "SORT" && !manualSortInProgress) {
+      runSortJob(status.scope ?? DEFAULT_SCOPE, status.limit ?? DEFAULT_LIMIT);
+    } else if (status.jobType === "REMOVE" && !removeInProgress) {
+      runRemoveJob(status.names);
+    }
   }
 });
 
 // ---------------------------------------------------------------------
-// Manual "Group Emails" job, triggered from the popup. Runs entirely in
-// the service worker so it keeps going even if the popup closes (Chrome
-// tears down the popup's JS the instant it loses focus). Emails are
-// labeled in small concurrent batches, and the resumeJobs alarm above
-// picks it back up automatically if the worker gets recycled mid-job.
+// Manual "Sort now" from the popup
 // ---------------------------------------------------------------------
 
-let groupingInProgress = false;
+let manualSortInProgress = false;
 
-async function runGroupingJob(rawScope, rawLimit) {
-  if (groupingInProgress) return;
-  groupingInProgress = true;
-
+async function runSortJob(rawScope, rawLimit) {
+  if (manualSortInProgress) return;
+  manualSortInProgress = true;
   const scope = normalizeScope(rawScope);
   const limit = normalizeLimit(rawLimit);
+  const base = { jobType: "SORT", scope, limit };
 
   try {
-    const settings = await getSettings();
-    if (!hasActiveProviderKey(settings)) {
-      await setJobStatus({
-        jobType: "GROUP",
-        running: false,
-        needsSettings: true,
-        message: "No API key configured. Open Settings to add one.",
-      });
-      return;
-    }
-
-    // Recorded before the (potentially slow) listing call so that a
-    // worker recycle during it still resumes, and resumes with the same
-    // scope and limit the user actually chose.
-    await setJobStatus({
-      jobType: "GROUP",
-      running: true,
-      scope,
-      limit,
-      message: "Fetching emails...",
-    });
-
+    await setJobStatus({ ...base, running: true, message: "Learning from your fixes…" });
     const authToken = await getGmailService(false);
-    const emails = await getEmails(authToken, { query: queryForScope(scope), limit });
-    const processedEmailIds = await getProcessedEmailIds();
-    const unprocessed = emails.filter((email) => !processedEmailIds.has(email.id));
+    await learnFromFixes(authToken).catch((e) => console.warn("Fix check failed:", e));
 
-    if (unprocessed.length === 0) {
+    await setJobStatus({ ...base, running: true, message: "Looking for emails…" });
+    const messages = await getEmails(authToken, { query: queryForScope(scope), limit });
+    const processed = await getProcessedEmailIds();
+    const ids = messages.map((m) => m.id).filter((id) => !processed.has(id));
+
+    if (!ids.length) {
       await setJobStatus({
-        jobType: "GROUP",
+        ...base,
         running: false,
-        message:
-          emails.length === 0
-            ? "No matching emails found."
-            : "All emails in range are already grouped.",
+        tone: "ok",
+        message: messages.length ? "Everything here is already sorted." : "No emails matched.",
       });
       return;
     }
 
-    const labelCache = await buildLabelCache(authToken);
+    const ctx = await makeContext(authToken);
+    const totals = { labeled: 0, failed: 0, leftForAi: 0, alreadySorted: 0 };
+    let stop = null;
 
-    let completed = 0;
-    let succeeded = 0;
-    let failed = 0;
-    let stopReason = null;
-
-    for (let i = 0; i < unprocessed.length && !stopReason; i += BATCH_SIZE) {
-      const batch = unprocessed.slice(i, i + BATCH_SIZE);
-      const result = await labelEmailBatch(authToken, batch, labelCache);
-
-      if (result.labeledIds.length > 0) {
-        await addProcessedEmailIds(result.labeledIds);
-      }
-
-      succeeded += result.labeledIds.length;
-      failed += result.failed;
-      completed += batch.length;
-
-      // A bad API key fails every email identically — stop rather than
-      // grind through the rest of the mailbox producing the same error.
-      if (result.firstError && /API key/i.test(result.firstError.message)) {
-        stopReason = result.firstError.message;
-      }
+    for (let i = 0; i < ids.length && !stop; i += CHUNK_SIZE) {
+      const result = await sortChunk(authToken, ids.slice(i, i + CHUNK_SIZE), ctx);
+      await saveModel(ctx.model);
+      for (const k of Object.keys(totals)) totals[k] += result[k];
+      if (result.aiError && isKeyProblem(result.aiError)) stop = result.aiError.message;
 
       await setJobStatus({
-        jobType: "GROUP",
-        running: !stopReason,
-        needsSettings: Boolean(stopReason),
-        scope,
-        limit,
-        current: completed,
-        total: unprocessed.length,
-        message: stopReason || "Categorizing emails...",
+        ...base,
+        running: !stop,
+        needsSettings: Boolean(stop),
+        tone: stop ? "error" : undefined,
+        current: Math.min(i + CHUNK_SIZE, ids.length),
+        total: ids.length,
+        totals,
+        message: stop || "Sorting…",
       });
     }
 
-    if (!stopReason) {
+    if (!stop) {
+      const noKey = !hasAiKey(ctx.settings);
+      const parts = [`Sorted ${totals.labeled}`];
+      if (totals.leftForAi) parts.push(noKey ? `${totals.leftForAi} need an AI key` : `${totals.leftForAi} skipped`);
+      if (totals.failed) parts.push(`${totals.failed} failed`);
       await setJobStatus({
-        jobType: "GROUP",
+        ...base,
         running: false,
-        message: `Done. Labeled ${succeeded}, failed ${failed}.`,
+        tone: totals.failed ? "warn" : "ok",
+        needsSettings: totals.leftForAi > 0 && noKey,
+        totals,
+        message: parts.join(" · "),
       });
     }
   } catch (error) {
-    console.error("Grouping job failed:", error);
-    await setJobStatus({
-      jobType: "GROUP",
-      running: false,
-      message: `Error: ${error.message}`,
-    });
+    console.error("Sort job failed:", error);
+    await setJobStatus({ ...base, running: false, tone: "error", message: `Error: ${error.message}` });
   } finally {
-    groupingInProgress = false;
+    manualSortInProgress = false;
   }
 }
 
 // ---------------------------------------------------------------------
-// Manual "Clear Labels" / "Clear All" job, also run in the background
-// for the same reason, with the same auto-resume support.
+// Removing labels. Only ever touches GroupMail's own labels, or old v1
+// labels the user ticked by name in Settings. Labels the user made
+// themselves are never deleted.
 // ---------------------------------------------------------------------
 
-const CORE_LABELS = [
-  "INBOX",
-  "CHAT",
-  "SPAM",
-  "TRASH",
-  "IMPORTANT",
-  "CATEGORY_PERSONAL",
-  "CATEGORY_SOCIAL",
-  "CATEGORY_PROMOTIONS",
-  "CATEGORY_UPDATES",
-  "CATEGORY_FORUMS",
-  "STARRED",
-  "SENT",
-  "DRAFTS",
-  "CHATS",
-  "DRAFT",
-  "UNREAD",
-  "ALL_MAIL",
-];
+let removeInProgress = false;
 
-let clearInProgress = false;
-
-async function runClearJob(maxLabelsToClear, maxEmailsPerLabel) {
-  if (clearInProgress) return;
-  clearInProgress = true;
+async function runRemoveJob(names) {
+  if (removeInProgress) return;
+  removeInProgress = true;
+  const base = { jobType: "REMOVE", names };
 
   try {
-    await clearProcessedEmailIds();
     const authToken = await getGmailService(false);
     const labels = await listLabels(authToken);
+    const targets = names === "groupmail"
+      ? labels.filter((l) => l.type === "user" && isGroupMailLabelName(l.name))
+      : labels.filter((l) => l.type === "user" && LEGACY_LABEL_NAMES.includes(l.name) && names.includes(l.name));
 
-    const labelsToProcess = labels
-      .filter((label) => label.type === "user" && !CORE_LABELS.includes(label.name.toUpperCase()))
-      .slice(0, maxLabelsToClear);
+    // Children before the parent.
+    targets.sort((a, b) => b.name.length - a.name.length);
 
-    if (labelsToProcess.length === 0) {
-      await setJobStatus({ jobType: "CLEAR", running: false, message: "No labels to clear." });
-      return;
+    let done = 0;
+    for (const label of targets) {
+      await setJobStatus({ ...base, running: true, current: done, total: targets.length, message: `Removing ${label.name}…` });
+      const ids = await listMessageIdsByLabel(authToken, label.id, 20000);
+      await removeLabelFromEmails(authToken, ids, label.id);
+      await deleteLabel(authToken, label.id);
+      done++;
     }
 
-    let processed = 0;
-    let failed = 0;
-
-    for (let i = 0; i < labelsToProcess.length; i++) {
-      const label = labelsToProcess[i];
-
-      await setJobStatus({
-        jobType: "CLEAR",
-        running: true,
-        current: i + 1,
-        total: labelsToProcess.length,
-        maxLabelsToClear,
-        maxEmailsPerLabel,
-        message: `Processing label: ${label.name}`,
-      });
-
-      try {
-        const messagesResponse = await fetch(
-          `https://www.googleapis.com/gmail/v1/users/me/messages?q=label:${encodeURIComponent(label.name)}`,
-          { headers: { Authorization: `Bearer ${authToken}` } }
-        );
-        const messagesData = await messagesResponse.json();
-        const messages = messagesData.messages || [];
-
-        if (messages.length > 0) {
-          const emailIds = messages.slice(0, maxEmailsPerLabel).map((msg) => msg.id);
-          await fetch("https://www.googleapis.com/gmail/v1/users/me/messages/batchModify", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${authToken}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ ids: emailIds, removeLabelIds: [label.id] }),
-          });
-        }
-
-        const deleteResponse = await fetch(
-          `https://www.googleapis.com/gmail/v1/users/me/labels/${label.id}`,
-          { method: "DELETE", headers: { Authorization: `Bearer ${authToken}` } }
-        );
-
-        if (!deleteResponse.ok) {
-          failed++;
-        } else {
-          processed++;
-        }
-      } catch (labelError) {
-        console.error(`Error processing label ${label.name}:`, labelError);
-        failed++;
-      }
+    if (names === "groupmail") {
+      await clearProcessedEmailIds();
+      await chrome.storage.local.remove("decisions");
     }
-
-    await setJobStatus({
-      jobType: "CLEAR",
-      running: false,
-      message: `Done. Deleted ${processed} labels, failed ${failed}.`,
-    });
+    await setJobStatus({ ...base, running: false, tone: "ok", message: `Removed ${done} label${done === 1 ? "" : "s"}.` });
   } catch (error) {
-    console.error("Clear job failed:", error);
-    await setJobStatus({
-      jobType: "CLEAR",
-      running: false,
-      message: `Error: ${error.message}`,
-    });
+    console.error("Remove job failed:", error);
+    await setJobStatus({ ...base, running: false, tone: "error", message: `Error: ${error.message}` });
   } finally {
-    clearInProgress = false;
+    removeInProgress = false;
   }
 }
 
+async function listLegacyLabels() {
+  const authToken = await getGmailService(false);
+  const labels = await listLabels(authToken);
+  const legacy = labels.filter((l) => l.type === "user" && LEGACY_LABEL_NAMES.includes(l.name));
+  const withCounts = await Promise.all(
+    legacy.map(async (l) => ({ name: l.name, count: await getLabelCount(authToken, l.id) }))
+  );
+  return withCounts.sort((a, b) => (b.count ?? 0) - (a.count ?? 0));
+}
+
 // ---------------------------------------------------------------------
-// Messages from the popup
+// Messages from the popup and Settings
 // ---------------------------------------------------------------------
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  // Lets the Settings page detect that this worker is running older code
-  // than the files on disk. Answering also wakes an idle worker, so the
-  // reply reflects a real running worker rather than a cached value.
-  if (message?.type === "GET_BUILD_ID") {
-    sendResponse({ buildId: BUILD_ID });
-    return false;
+  switch (message?.type) {
+    case "GET_BUILD_ID":
+      sendResponse({ buildId: BUILD_ID });
+      return false;
+    case "START_SORT":
+      runSortJob(message.scope, message.limit);
+      sendResponse({ started: true });
+      return false;
+    case "REMOVE_GROUPMAIL_LABELS":
+      runRemoveJob("groupmail");
+      sendResponse({ started: true });
+      return false;
+    case "REMOVE_LEGACY_LABELS":
+      runRemoveJob(Array.isArray(message.names) ? message.names : []);
+      sendResponse({ started: true });
+      return false;
+    case "LIST_LEGACY_LABELS":
+      listLegacyLabels().then(
+        (labels) => sendResponse({ labels }),
+        (error) => sendResponse({ error: error.message })
+      );
+      return true; // answered asynchronously
+    case "LEARN_FIXES":
+      getGmailService(false)
+        .then((token) => learnFromFixes(token))
+        .then((learned) => sendResponse({ learned }), (error) => sendResponse({ error: error.message }));
+      return true;
+    default:
+      return false;
   }
-
-  if (message?.type === "START_GROUPING") {
-    runGroupingJob(message.scope, message.limit);
-    sendResponse({ started: true });
-  } else if (message?.type === "CLEAR_LABELS") {
-    runClearJob(message.maxLabelsToClear, message.maxEmailsPerLabel);
-    sendResponse({ started: true });
-  }
-  return false;
 });

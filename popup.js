@@ -1,184 +1,215 @@
 import { getGmailService, clearToken, fetchUserProfile } from "./src/gmail_api.js";
-import {
-  SCOPES,
-  MAX_LIMIT,
-  getJobOptions,
-  saveJobOptions,
-  normalizeLimit,
-} from "./src/jobOptions.js";
+import { MAX_LIMIT, getJobOptions, saveJobOptions, normalizeLimit } from "./src/jobOptions.js";
+import { getSettings, saveSettings } from "./src/settings.js";
+import { loadStats } from "./src/learning.js";
+import { hasAiKey } from "./src/aiClient.js";
 
-document.addEventListener("DOMContentLoaded", () => {
-  const signInButton = document.getElementById("sign-in");
-  const signOutButton = document.getElementById("sign-out");
-  const settingsButton = document.getElementById("settings");
-  const messageDiv = document.getElementById("message");
-  const groupEmailsButton = document.getElementById("group-emails");
-  const clearLabelsButton = document.getElementById("clear-labels");
-  const clearAllButton = document.getElementById("clear-all");
-  const jobOptionsPanel = document.getElementById("job-options");
-  const scopeSelect = document.getElementById("scope");
-  const limitInput = document.getElementById("limit");
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
 
-  let signedIn = false;
+let scope = "unread";
+let settings = null;
 
-  for (const [value, { label }] of Object.entries(SCOPES)) {
-    scopeSelect.add(new Option(label, value));
+function setScope(next) {
+  scope = next;
+  for (const b of document.querySelectorAll(".seg button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.scope === next));
   }
-  limitInput.max = MAX_LIMIT;
+}
 
-  // Reopen the popup showing whatever the user chose last time.
-  getJobOptions().then(({ scope, limit }) => {
-    scopeSelect.value = scope;
-    limitInput.value = limit;
-  });
+function describeAge(ts) {
+  const minutes = Math.floor((Date.now() - ts) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} d ago`;
+}
 
-  settingsButton.addEventListener("click", () => {
-    chrome.runtime.openOptionsPage();
-  });
+// ------------------------------------------------------------------ stats
 
-  function showOpenSettingsPrompt(text) {
-    messageDiv.innerHTML = `<p>${text}</p><button id="open-settings-inline">Open Settings</button>`;
-    document
-      .getElementById("open-settings-inline")
-      .addEventListener("click", () => chrome.runtime.openOptionsPage());
+async function renderStats() {
+  const stats = await loadStats();
+  const colors = new Map(settings.categories.map((c) => [c.name, c.color]));
+  $("stat-total").textContent = stats.total.toLocaleString();
+  $("stat-local").textContent = stats.total ? `${Math.round((stats.local / stats.total) * 100)}%` : "0%";
+  $("local-pill").hidden = !stats.total;
+
+  const entries = Object.entries(stats.byCategory).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  $("stats-empty").hidden = entries.length > 0;
+  $("category-bar").hidden = entries.length === 0;
+
+  const bar = $("category-bar");
+  bar.replaceChildren(
+    ...entries.map(([name, n]) => {
+      const s = el("span");
+      s.style.flex = String(n);
+      s.style.background = colors.get(name) || "var(--text-3)";
+      s.title = `${name}: ${n}`;
+      return s;
+    })
+  );
+
+  const legend = $("category-legend");
+  legend.replaceChildren(
+    ...entries.slice(0, 6).map(([name, n]) => {
+      const dot = el("span", { className: "dot" });
+      dot.style.background = colors.get(name) || "var(--text-3)";
+      return el("li", {}, dot, el("span", { className: "name", textContent: name }), el("span", { className: "count", textContent: n.toLocaleString() }));
+    })
+  );
+}
+
+// ------------------------------------------------------------- job status
+
+function showStatus(text, tone, { when, action } = {}) {
+  const box = $("status");
+  box.hidden = !text;
+  box.className = `status ${tone || ""}`;
+  const parts = [el("span", { textContent: text })];
+  if (action) parts.push(action);
+  else if (when) parts.push(el("span", { className: "when", textContent: when }));
+  box.replaceChildren(...parts);
+}
+
+function renderJob(status) {
+  const busy = Boolean(status?.running);
+  $("sort").disabled = busy;
+  $("sort").textContent = busy ? "Sorting…" : "Sort now";
+  for (const b of document.querySelectorAll(".seg button, .stepper button")) b.disabled = busy;
+  $("limit").disabled = busy;
+
+  const progress = $("progress");
+  progress.hidden = !busy;
+  if (busy) {
+    const known = Boolean(status.total);
+    progress.classList.toggle("indeterminate", !known);
+    $("progress-fill").style.width = known ? `${Math.round((status.current / status.total) * 100)}%` : "";
+    $("progress-label").textContent = status.message || "Working…";
+    $("progress-count").textContent = known ? `${status.current} / ${status.total}` : "";
+    showStatus("");
+    return;
   }
 
-  function setButtonsEnabled(enabled) {
-    groupEmailsButton.disabled = !enabled;
-    clearLabelsButton.disabled = !enabled;
-    clearAllButton.disabled = !enabled;
-    scopeSelect.disabled = !enabled;
-    limitInput.disabled = !enabled;
+  if (!status) { showStatus(""); return; }
+  const action = status.needsSettings
+    ? Object.assign(el("button", { className: "btn", textContent: "Add AI key" }), { onclick: () => chrome.runtime.openOptionsPage() })
+    : null;
+  showStatus(status.message, status.tone, { when: status.finishedAt ? describeAge(status.finishedAt) : "", action });
+}
+
+// ------------------------------------------------------------------- auth
+
+function showSignedOut() {
+  $("signed-out").hidden = false;
+  $("signed-in").hidden = true;
+  const chips = $("preview-chips");
+  chips.replaceChildren(
+    ...settings.categories.slice(0, 8).map((c) => {
+      const dot = el("span", { className: "dot" });
+      dot.style.background = c.color;
+      return el("li", {}, dot, c.name);
+    })
+  );
+}
+
+async function showSignedIn(firstName) {
+  $("signed-out").hidden = true;
+  $("signed-in").hidden = false;
+  const hour = new Date().getHours();
+  const hello = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  $("greeting").textContent = firstName ? `${hello}, ${firstName}` : hello;
+
+  $("auto-sort").checked = settings.autoSort;
+  $("auto-sub").textContent = hasAiKey(settings)
+    ? "Checks every 15 minutes while Chrome is open"
+    : "Add an AI key in Settings to sort senders it hasn't learned yet";
+
+  await renderStats();
+  const { jobStatus } = await chrome.storage.local.get("jobStatus");
+  renderJob(jobStatus);
+}
+
+async function trySilentSignIn() {
+  try {
+    const token = await getGmailService(false);
+    await showSignedIn(await fetchUserProfile(token));
+  } catch {
+    showSignedOut();
   }
+}
 
-  // The actual work runs in the background service worker (background.js)
-  // so it keeps going even if this popup loses focus and gets torn down.
-  // This just reflects whatever the background worker last reported.
-  function describeAge(finishedAt) {
-    const minutes = Math.floor((Date.now() - finishedAt) / 60000);
-    if (minutes < 1) return "just now";
-    if (minutes < 60) return `${minutes}m ago`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours}h ago`;
-    return `${Math.floor(hours / 24)}d ago`;
+// ------------------------------------------------------------------ wire-up
+
+document.addEventListener("DOMContentLoaded", async () => {
+  settings = await getSettings();
+
+  const { scope: savedScope, limit } = await getJobOptions();
+  setScope(savedScope);
+  $("limit").value = limit;
+  $("limit").max = MAX_LIMIT;
+
+  $("settings").onclick = () => chrome.runtime.openOptionsPage();
+
+  for (const b of document.querySelectorAll(".seg button")) {
+    b.onclick = () => { setScope(b.dataset.scope); saveJobOptions({ scope, limit: $("limit").value }); };
   }
+  const step = (delta) => {
+    $("limit").value = normalizeLimit(Number($("limit").value) + delta);
+    saveJobOptions({ scope, limit: $("limit").value });
+  };
+  $("limit-down").onclick = () => step(-50);
+  $("limit-up").onclick = () => step(50);
+  $("limit").onchange = () => step(0);
 
-  function renderJobStatus(status) {
-    if (!status) return;
-
-    // A stored status records the LAST run, not necessarily anything
-    // happening now — it outlives popup closes, extension reloads, and
-    // settings changes. Saying how old it is stops a stale failure from
-    // being mistaken for a live one.
-    const age = status.finishedAt ? ` — last run, ${describeAge(status.finishedAt)}` : "";
-
-    if (status.needsSettings) {
-      showOpenSettingsPrompt(`${status.message}${age}`);
-      setButtonsEnabled(true);
-      return;
+  $("sign-in").onclick = async () => {
+    try {
+      const token = await getGmailService(true);
+      await showSignedIn(await fetchUserProfile(token));
+    } catch (error) {
+      $("sign-in").textContent = "Sign-in didn't finish. Try again";
+      console.error(error);
     }
+  };
 
-    if (status.running) {
-      const progress = status.total ? ` (${status.current}/${status.total})` : "";
-      messageDiv.textContent = `${status.message}${progress}`;
-      setButtonsEnabled(false);
-    } else {
-      messageDiv.textContent = `${status.message}${age}`;
-      setButtonsEnabled(true);
-    }
-  }
+  $("sign-out").onclick = async () => {
+    await clearToken();
+    showSignedOut();
+  };
+
+  $("sort").onclick = async () => {
+    const limitValue = normalizeLimit($("limit").value);
+    $("limit").value = limitValue;
+    await saveJobOptions({ scope, limit: limitValue });
+    renderJob({ running: true, message: "Starting…" });
+    chrome.runtime.sendMessage({ type: "START_SORT", scope, limit: limitValue });
+  };
+
+  $("auto-sort").onchange = async (e) => {
+    await saveSettings({ autoSort: e.target.checked });
+    settings.autoSort = e.target.checked;
+  };
+
+  $("learn").onclick = () => {
+    $("learn").textContent = "Learning…";
+    $("learn").disabled = true;
+    chrome.runtime.sendMessage({ type: "LEARN_FIXES" }, (response) => {
+      $("learn").disabled = false;
+      $("learn").textContent = "Learn from my fixes";
+      if (response?.error) showStatus(`Couldn't check your fixes: ${response.error}`, "error");
+      else showStatus(response?.learned ? `Learned from ${response.learned} email${response.learned === 1 ? "" : "s"} you re-filed` : "No new fixes to learn from", "ok");
+    });
+  };
 
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.jobStatus && signedIn) {
-      renderJobStatus(changes.jobStatus.newValue);
-    }
+    if (area !== "local") return;
+    if (changes.jobStatus) renderJob(changes.jobStatus.newValue);
+    if (changes.stats && settings) renderStats();
   });
 
-  async function signIn() {
-    try {
-      const authToken = await getGmailService(true);
-      const firstName = await fetchUserProfile(authToken);
-      updateUiAfterSignIn(firstName);
-    } catch (error) {
-      messageDiv.textContent = `Sign-in failed: ${error.message}`;
-    }
-  }
-
-  signInButton.addEventListener("click", signIn);
-
-  async function signOut() {
-    try {
-      await clearToken();
-      signedIn = false;
-      signInButton.style.display = "block";
-      jobOptionsPanel.style.display = "none";
-      groupEmailsButton.style.display = "none";
-      clearLabelsButton.style.display = "none";
-      clearAllButton.style.display = "none";
-      signOutButton.style.display = "none";
-      messageDiv.textContent = "";
-      document.body.style.justifyContent = "center";
-    } catch (error) {
-      console.error("Error signing out:", error);
-    }
-  }
-
-  signOutButton.addEventListener("click", signOut);
-
-  async function startGrouping() {
-    const scope = scopeSelect.value;
-    // Snap the field to the value actually being used, so an out-of-range
-    // entry doesn't look like it was honoured.
-    const limit = normalizeLimit(limitInput.value);
-    limitInput.value = limit;
-
-    messageDiv.textContent = "Starting...";
-    setButtonsEnabled(false);
-    await saveJobOptions({ scope, limit });
-    chrome.runtime.sendMessage({ type: "START_GROUPING", scope, limit });
-  }
-
-  function startClear(maxLabelsToClear, maxEmailsPerLabel) {
-    messageDiv.textContent = "Starting...";
-    setButtonsEnabled(false);
-    chrome.runtime.sendMessage({ type: "CLEAR_LABELS", maxLabelsToClear, maxEmailsPerLabel });
-  }
-
-  groupEmailsButton.addEventListener("click", startGrouping);
-  clearLabelsButton.addEventListener("click", () => startClear(10, 20));
-  clearAllButton.addEventListener("click", () => startClear(250, 100));
-
-  async function initializeAuth() {
-    try {
-      const authToken = await getGmailService(false);
-      const firstName = await fetchUserProfile(authToken);
-      updateUiAfterSignIn(firstName);
-    } catch (error) {
-      console.log(error.message);
-      signInButton.disabled = false;
-      signOutButton.disabled = true;
-    }
-  }
-
-  function updateUiAfterSignIn(firstName) {
-    signedIn = true;
-    messageDiv.textContent = `Welcome, ${firstName}! Click "Group Emails" to get started.`;
-
-    document.body.style.justifyContent = "space-between";
-
-    signInButton.style.display = "none";
-    signOutButton.style.display = "block";
-    jobOptionsPanel.style.display = "grid";
-    groupEmailsButton.style.display = "block";
-    clearLabelsButton.style.display = "block";
-    clearAllButton.style.display = "block";
-
-    // Reflect a job that may already be running (e.g. started before the
-    // popup was last closed and reopened).
-    chrome.storage.local.get("jobStatus", (result) => {
-      if (result.jobStatus) renderJobStatus(result.jobStatus);
-    });
-  }
-
-  initializeAuth();
+  await trySilentSignIn();
 });

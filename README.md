@@ -1,28 +1,72 @@
-# Group Mail
+# GroupMail
 
-A Chrome extension (Manifest V3) that automatically organizes your Gmail
-inbox by applying AI-suggested labels, using OpenAI's or Anthropic's API
-and the Gmail API. It also polls in the background every 15 minutes so new
-mail gets labeled without you opening the popup.
+A Chrome extension (Manifest V3) that sorts Gmail into a short list of clear
+labels, nested under **GroupMail** in your sidebar. It learns your senders
+on your device, so most mail is sorted with no AI call at all, and it only
+asks an AI model (Anthropic or OpenAI, your key) about emails it isn't sure
+of. Every time you move an email to a different GroupMail label, it learns
+from that too.
 
-## ✨ Features
+## How it sorts
 
-- **AI-powered labeling** — picks the best-fit label for each email from a
-  built-in list of ~50 categories (Work, Finance, Travel, Newsletters, etc.).
-- **Choose what to label** — the popup's *Scope* control covers unread mail
-  only or your whole inbox (read included), and *Go back N emails* sets how
-  far into the backlog a run reaches (up to 2000).
-- **Background auto-labeling** — polls unread mail every 15 minutes.
-- **Label cleanup** — "Clear Labels" / "Clear All" remove labels this
-  extension created, without touching Gmail's built-in system labels.
-- **No secrets in the repo** — your OpenAI API key is entered through the
-  extension's own Settings page and stored in `chrome.storage`, never
-  written to a file that could be committed.
+1. **Clear patterns first.** Security alerts, shipping updates, job
+   applications and a few others are recognised directly, even from a
+   sender who usually sends something else.
+2. **Your senders.** Once a sender has been sorted, their next email goes
+   to the same place. Shared domains like gmail.com are never treated as
+   one sender.
+3. **A small text model** trained on what it has sorted so far handles
+   emails it is at least 97% sure of.
+4. **AI for the rest**, 20 emails per request, with a written definition of
+   every category. Only the sender, subject, Gmail's ~200-character
+   preview and which Gmail tab the email is in are sent.
+5. **Your fixes.** Move an email to another GroupMail label in Gmail and
+   GroupMail picks that up (hourly, and on every *Sort now*).
+
+The default categories are Money, Investing, Orders & Receipts, Promotions,
+Newsletters, Career, School & Learning, Social, Accounts & Security,
+Travel, Events & Fun, Health & Insurance, Personal and Dev & Tech. You can
+rename, recolour, describe, add or remove them in Settings.
+
+## How well it sorts
+
+Measured on a hand-labeled set of 306 real emails (not in this repo), split
+153 train / 45 validation / 108 test. Settings were tuned with
+cross-validation on train + validation only; the test split was scored
+once at the end. Run it yourself with `node eval/evaluate.mjs` (see
+[eval/README.md](eval/README.md)).
+
+| On the 108 test emails | Correct |
+| --- | --- |
+| Version 1 (its 50 labels mapped generously onto the new 14) | 84.3% |
+| Version 2, on-device only, no AI at all | 81.5% |
+| Version 2, AI only for the 11% it's unsure of (scored with v1's AI answers for those) | 87.0% |
+| Version 2, the 89% it sorts on-device by itself | 90.6% |
+
+The AI step with the new prompt wasn't scored here because that needs an
+API key; `eval/llmEval.mjs` does it with yours.
+
+## What it costs
+
+Both providers price their small models at fractions of a cent per
+thousand emails. With the batched prompt (~735 tokens of category
+definitions shared by up to 20 emails, ~65 tokens per email):
+
+| Model | Price per 1M tokens (in / out) | ~1,500 new emails a month* | 2,000-email backlog, once** |
+| --- | --- | --- | --- |
+| Claude Haiku 5.5 (default) | $0.10 / $0.50 | ~2¢ | ~1.5¢ |
+| GPT-6 Luna | $0.10 / $0.50 | ~2¢ | ~1.5¢ |
+| GPT-4o mini | $0.15 / $0.60 | ~3¢ | ~2¢ |
+| Claude Haiku 4.5 | $1.00 / $5.00 | ~19¢ | ~14¢ |
+
+\* assumes ~15% of new mail needs the AI, mostly one email per background
+check. \*\* assumes half the backlog needs the AI on a fresh install.
+Prices are each provider's published rates in December 2026.
 
 ## 🚀 Setup
 
 This extension needs two things you must provide yourself: a **Google OAuth
-client ID** for Gmail access, and an **OpenAI API key** for labeling. Neither
+client ID** for Gmail access, and an **OpenAI or Anthropic API key** for the emails GroupMail can't sort on its own. Neither
 can be shipped in the repo — OAuth client IDs are bound to a specific
 extension ID, and API keys are secrets.
 
@@ -54,101 +98,49 @@ still needs its own OAuth client ID.
 
 ### 3. Wire the client ID into the extension
 
-Open `manifest.json` and replace the placeholder:
-
-```json
-"client_id": "YOUR_GOOGLE_OAUTH_CLIENT_ID.apps.googleusercontent.com"
-```
-
-with the client ID from step 2. Then go back to `chrome://extensions/` and
+Open `manifest.json` and put the client ID from step 2 in `oauth2.client_id`. Then go back to `chrome://extensions/` and
 click the reload icon on the extension.
 
-### 4. Add an API key
+### 4. Add an API key (optional, recommended)
 
-The extension can classify emails using either OpenAI or Anthropic
-(Claude) — pick whichever you have an account for.
+Without a key GroupMail still sorts everything it recognises; emails it's
+unsure of wait until you add one.
 
-1. Get a key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys)
-   (OpenAI) or [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)
-   (Anthropic). Note: an Anthropic API key is separate from a claude.ai
-   chat subscription and billed separately, even if you already pay for
-   Claude Pro/Max.
-2. Click the extension icon, then click **Settings**.
-3. Pick a provider from the dropdown, paste the matching key, and click
-   **Save**. Both providers' keys can be saved at once — switching the
-   dropdown later doesn't require re-entering anything.
-
-Both providers are cheap for this kind of short classification task
-(a fraction of a cent per email with the default models,
-`gpt-4o-mini` / `claude-haiku-4-5`), but neither is free — both require
-a payment method on the account before the API will work at all.
+1. Get a key at [console.anthropic.com](https://console.anthropic.com/settings/keys)
+   or [platform.openai.com](https://platform.openai.com/api-keys). API use
+   is billed separately from a Claude or ChatGPT subscription.
+2. Open GroupMail → the gear icon → **AI model**, pick a provider and
+   model, and paste the key. It saves as you type.
 
 ### 5. Use it
 
-- Click the extension icon and **Sign-in** with the Google account you
-  added as a test user.
-- Pick a **Scope** ("Unread only" or "Inbox (read + unread)") and how many
-  emails to **go back**, then click **Group Emails**. Both choices are
-  remembered for next time.
-- Emails already labeled by a previous run are skipped, so raising the
-  count later only pays for the new ones.
-- After that, newly-arrived *unread* mail is labeled automatically every 15
-  minutes in the background — no need to keep the popup open. The
-  background poll is always unread-only regardless of the scope you pick
-  for manual runs.
-- **Clear Labels** removes labels from a small batch (useful for testing);
-  **Clear All** removes labels from everything this extension has created.
+- Sign in from the popup, choose **Unread** or **Whole inbox** and how many
+  of the newest emails, then press **Sort now**.
+- Leave **Sort new mail automatically** on to sort unread mail every 15
+  minutes.
+- To fix a mistake, move the email to the right GroupMail label in Gmail.
+- Upgrading from version 1? Settings → **Clean up** finds the old
+  top-level labels so you can delete the ones you don't want.
 
 ## 🛠 Tech Stack
 
 - Vanilla JavaScript (ES modules), no build step
 - Chrome Extension Manifest V3 (`chrome.identity`, `chrome.storage`, `chrome.alarms`)
 - Gmail API + Google People API
-- OpenAI Chat Completions API or Anthropic Messages API (your choice)
+- Anthropic Messages API or OpenAI Chat Completions API (your choice)
+- Tests: `node --test test/*.test.mjs` (Node 20+, no dependencies)
 
-## 🔒 Notes on data & privacy
+## 🔒 Data & privacy
 
-- Only the sender, subject, and Gmail's own ~200-character snippet are
-  sent to whichever provider you've selected, to pick a label. Full message
-  bodies are never fetched or transmitted.
-- Which emails are looked at is entirely up to the Scope you choose;
-  archived mail, Sent and Trash are never touched.
-- Your API key(s) live in `chrome.storage.sync` (tied to your Chrome
-  profile) and are sent only to that provider's own API.
-- This is intended for personal/single-user use — the OAuth consent screen
-  stays in "Testing" mode, limited to accounts you explicitly add as test
-  users.
-
-## 🩹 Troubleshooting
-
-- **"All emails are already grouped" but Gmail shows no labels**: the
-  extension tracks which email IDs it has already processed locally, and
-  that tracking can drift out of sync with Gmail's real state (e.g. after
-  testing, or if a job was interrupted oddly). Open **Settings → Reset
-  tracked emails** to clear that memory and force a fresh pass.
-- **Nothing gets labeled at all / Clear Labels does nothing visible**:
-  open `chrome://extensions/`, find this extension, click **service
-  worker** to open its console, and check for errors there — that's
-  where actual failures (auth, API, permissions) get logged.
-- **Read emails aren't being labeled**: the default scope is "Unread only".
-  Switch the popup's *Scope* to "Inbox (read + unread)" and raise *Go back*
-  before clicking Group Emails.
-- **"identity-linked API key" error from Anthropic**: your key isn't
-  scoped to a single workspace, so Anthropic needs to be told which one
-  to bill. Open **Settings**, paste the `wrkspc_...` value into
-  **Workspace ID**, and save. Find it in the Console under Settings
-  &rarr; Workspaces. Leave the field blank for ordinary
-  workspace-scoped keys.
-- **`Failed to create label "X"` in the worker console**: Gmail reserves
-  certain label names (Spam, Important, Inbox, Trash, Starred, Sent,
-  Draft, Unread, Chat) and refuses to create a user label using one. The
-  taxonomy avoids these, and anything else Gmail rejects falls back to
-  the `Updates` label rather than losing the email.
-- **"bad client id" on sign-in**: your OAuth client ID (step 2/3 above)
-  doesn't match this extension's current ID — reload the unpacked
-  extension, confirm the ID, and re-check the client in Google Cloud
-  Console.
-
-## 📜 License
-
-MIT License
+- Full message bodies are never fetched. For emails sent to the AI, only
+  the sender, subject, Gmail's preview and Gmail tab go to the provider you
+  picked.
+- What GroupMail learns (senders, the text model, your fixes) stays in
+  `chrome.storage.local` on this computer. Settings → Learning can clear it.
+- GroupMail only ever adds or removes its own `GroupMail/…` labels. The
+  Settings page can also delete leftover version 1 labels, but only names
+  you tick from v1's exact list, after you confirm.
+- API keys live in `chrome.storage.sync` and are sent only to that
+  provider.
+- Intended for personal use: the OAuth consent screen stays in Testing
+  mode, limited to accounts you add as test users.

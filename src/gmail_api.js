@@ -76,11 +76,11 @@ export async function fetchUserProfile(token) {
     }
 
     const data = await response.json();
-    const firstName = data.names?.[0]?.givenName || "User";
+    const firstName = data.names?.[0]?.givenName || "";
     return firstName;
   } catch (error) {
     console.error("Error fetching user profile:", error);
-    return "User"; // Fallback name if fetch fails
+    return ""; // The popup greets without a name
   }
 }
 
@@ -111,9 +111,13 @@ export async function getEmailDetails(authToken, id) {
     headers.find((h) => h.name.toLowerCase() === name)?.value?.trim() || "";
 
   return {
+    id,
     from: header("from") || "Unknown Sender",
-    subject: header("subject") || "No Subject",
+    subject: header("subject") || "",
     snippet: message.snippet || "",
+    // Includes Gmail's own tab (CATEGORY_PROMOTIONS etc.), a strong hint,
+    // and any GroupMail label the user moved the email into.
+    labelIds: message.labelIds || [],
   };
 }
 
@@ -138,7 +142,7 @@ export async function listLabels(authToken) {
   return data.labels || [];
 }
 
-export async function createLabel(authToken, labelName) {
+export async function createLabel(authToken, labelName, color) {
   const createResponse = await fetch(
     "https://www.googleapis.com/gmail/v1/users/me/labels",
     {
@@ -151,6 +155,7 @@ export async function createLabel(authToken, labelName) {
         name: labelName, // Label name must be unique
         labelListVisibility: "labelShow",
         messageListVisibility: "show",
+        ...(color ? { color } : {}),
       }),
     }
   );
@@ -206,4 +211,53 @@ export async function addLabelToEmails(authToken, emailIds, labelId) {
       `Failed to label ${emailIds.length} email(s): ${response.statusText}`
     );
   }
+}
+
+// Every message id carrying a label, newest first, up to `limit`.
+export async function listMessageIdsByLabel(authToken, labelId, limit = 500) {
+  const ids = [];
+  let pageToken;
+  do {
+    const params = new URLSearchParams({ labelIds: labelId, maxResults: String(Math.min(500, limit - ids.length)) });
+    if (pageToken) params.set("pageToken", pageToken);
+    const response = await fetch(`https://www.googleapis.com/gmail/v1/users/me/messages?${params}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (!response.ok) throw new Error(`Failed to list emails for a label (HTTP ${response.status})`);
+    const data = await response.json();
+    ids.push(...(data.messages || []).map((m) => m.id));
+    pageToken = data.nextPageToken;
+  } while (pageToken && ids.length < limit);
+  return ids;
+}
+
+export async function removeLabelFromEmails(authToken, emailIds, labelId) {
+  for (let i = 0; i < emailIds.length; i += 1000) {
+    const response = await fetch("https://www.googleapis.com/gmail/v1/users/me/messages/batchModify", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: emailIds.slice(i, i + 1000), removeLabelIds: [labelId] }),
+    });
+    if (!response.ok) throw new Error(`Failed to remove a label (HTTP ${response.status})`);
+  }
+}
+
+export async function deleteLabel(authToken, labelId) {
+  const response = await fetch(`https://www.googleapis.com/gmail/v1/users/me/labels/${labelId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!response.ok && response.status !== 404) {
+    throw new Error(`Failed to delete a label (HTTP ${response.status})`);
+  }
+}
+
+// How many emails carry a label (Gmail keeps the count on the label).
+export async function getLabelCount(authToken, labelId) {
+  const response = await fetch(`https://www.googleapis.com/gmail/v1/users/me/labels/${labelId}`, {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!response.ok) return null;
+  const data = await response.json();
+  return data.messagesTotal ?? null;
 }
