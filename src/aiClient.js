@@ -168,11 +168,13 @@ async function callAnthropic({ system, user }, count, settings) {
   if (model?.canDisableThinking) body.thinking = { type: "disabled" };
 
   const data = await post("Anthropic", "https://api.anthropic.com/v1/messages", headers, body);
-  if (data.stop_reason === "refusal") return { text: "", usage: { input: 0, output: 0 } };
+  const usage = { input: data.usage?.input_tokens || 0, output: data.usage?.output_tokens || 0 };
+  // A refusal is still billed, so keep its usage; its text is not an answer.
+  if (data.stop_reason === "refusal") return { text: "", usage };
 
   return {
     text: (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n"),
-    usage: { input: data.usage?.input_tokens || 0, output: data.usage?.output_tokens || 0 },
+    usage,
   };
 }
 
@@ -189,7 +191,16 @@ export async function classifyWithAi(emails, settings, categories) {
     const batch = emails.slice(i, i + BATCH_SIZE);
     const prompt = buildPrompt(batch, categories);
     const call = settings.provider === "anthropic" ? callAnthropic : callOpenAI;
-    const { text, usage: u } = await call(prompt, batch.length, settings);
+    let result;
+    try {
+      result = await call(prompt, batch.length, settings);
+    } catch (error) {
+      // Earlier batches were still billed; keep their usage on the error.
+      error.usage = usage;
+      throw error;
+    }
+    const { text, usage: u } = result;
+    usage.emails = (usage.emails || 0) + batch.length;
     labels.push(...parseReply(text, batch.length, categories));
     usage.input += u.input;
     usage.output += u.output;

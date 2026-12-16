@@ -70,3 +70,12 @@ main { display: flex; flex-direction: column; gap: 10px; }
 .auto-title { font-weight: 600; font-size: 13.5px; }
 
 .foot { display: flex; justify-content: center; gap: 8px; padding: 2px 0 0; }
+
+.cost-row {
+  appearance: none; width: 100%; margin-top: 12px; padding: 9px 0 0; border: none; border-top: 1px solid var(--border);
+  background: transparent; color: var(--text); font: 500 12.5px var(--font); cursor: pointer;
+  display: flex; align-items: center; gap: 8px; text-align: left;
+}
+.cost-row .cost-amount { font-weight: 700; font-variant-numeric: tabular-nums; }
+.cost-row .cost-go { margin-left: auto; color: var(--accent); }
+.cost-row:hover .cost-go { text-decoration: underline; }

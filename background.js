@@ -23,6 +23,7 @@ import { learn, predictLocal, unlearn } from "./src/localModel.js";
 import { classifyWithAi, hasAiKey } from "./src/aiClient.js";
 import { getSettings } from "./src/settings.js";
 import { addStats, loadDecisions, loadModel, recordDecisions, saveModel } from "./src/learning.js";
+import { recordUsage } from "./src/usage.js";
 import { addProcessedEmailIds, clearProcessedEmailIds, getProcessedEmailIds } from "./src/processedIds.js";
 import { BUILD_ID } from "./src/buildId.js";
 import { DEFAULT_LIMIT, DEFAULT_SCOPE, autoSortQuery, normalizeLimit, normalizeScope, queryForScope } from "./src/jobOptions.js";
@@ -154,8 +155,17 @@ async function sortChunk(authToken, ids, ctx) {
         });
       } catch (error) {
         aiError = error;
+        if (error.usage) usage = error.usage;
         leftForAi += unsure.length;
       }
+      await recordUsage({
+        provider: settings.provider,
+        model: settings.provider === "anthropic" ? settings.anthropicModel : settings.openaiModel,
+        requests: usage.requests || 0,
+        emails: usage.emails || 0,
+        input: usage.input,
+        output: usage.output,
+      }).catch((e) => console.warn("Could not record AI usage:", e));
     } else {
       leftForAi += unsure.length;
     }

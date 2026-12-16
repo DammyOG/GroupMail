@@ -3,6 +3,7 @@ import { MAX_LIMIT, getJobOptions, saveJobOptions, normalizeLimit } from "./src/
 import { getSettings, saveSettings } from "./src/settings.js";
 import { loadStats } from "./src/learning.js";
 import { hasAiKey } from "./src/aiClient.js";
+import { formatCost, loadUsage, summarize } from "./src/usage.js";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -31,6 +32,13 @@ function describeAge(ts) {
 }
 
 // ------------------------------------------------------------------ stats
+
+async function renderCost() {
+  const { totals } = summarize(await loadUsage(), { range: "all" });
+  const show = totals.requests > 0 || hasAiKey(settings);
+  $("ai-cost").hidden = !show;
+  $("ai-cost-amount").textContent = formatCost(totals.cost);
+}
 
 async function renderStats() {
   const stats = await loadStats();
@@ -143,6 +151,7 @@ async function showSignedIn(firstName) {
     : "Add an AI key in Settings to sort senders it hasn't learned yet";
 
   await renderStats();
+  await renderCost();
   const { jobStatus } = await chrome.storage.local.get("jobStatus");
   renderJob(jobStatus);
 }
@@ -167,6 +176,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("limit").max = MAX_LIMIT;
 
   $("settings").onclick = () => chrome.runtime.openOptionsPage();
+  $("ai-cost").onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL("options.html#usage") });
 
   for (const b of document.querySelectorAll("#scope-seg button")) {
     b.onclick = () => { setScope(b.dataset.scope); saveJobOptions({ scope, limit: $("limit").value }); };
@@ -231,6 +241,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (area !== "local") return;
     if (changes.jobStatus) renderJob(changes.jobStatus.newValue);
     if (changes.stats && settings) renderStats();
+    if (changes.usageLog && settings) renderCost();
   });
 
   await trySilentSignIn();
