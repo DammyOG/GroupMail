@@ -35,6 +35,11 @@ const JOB =
 const INVESTING =
   /(recurring investment|\bdividends?\b|brokerage|your portfolio|shares of|order (was )?(filled|executed)|trade confirmation|\broth ira\b|\b401\(?k\)?)/i;
 
+// Gated on Gmail's Promotions tab, so apartment-listing and car-lease ads
+// don't land in Home.
+const HOME =
+  /(\brent (payment|is due|due|reminder|receipt|charged)|\byour rent\b|\blease (renewal|agreement|offer|expir)|renew your lease|\bresident portal\b|\bresidents?\b.*\b(notice|update|reminder)|maintenance request|work order|\bmove[- ](in|out)\b|\blandlord\b|renters? insurance|pet screening|\butilit(y|ies)\b|\belectric(ity)?\b.*\b(bill|usage|update|use)|you used .*\belectricity\b|\b(water|gas|power|energy) (bill|usage))/i;
+
 const STATEMENT =
   /(statement is (available|ready)|payment (is scheduled|received|confirmation)|thank you for your payment|direct deposit|zelle|balance is low|autopay|automatic payment|deposit(ed)? (has been made|was credited|to your account))/i;
 
@@ -48,6 +53,12 @@ export const RULES = [
     strong: true,
     category: "Accounts & Security",
     test: (e) => SECURITY.test(e.subject) || TERMS.test(e.subject),
+  },
+  {
+    id: "home",
+    strong: true,
+    category: "Home",
+    test: (e) => e.gmailCategory !== "CATEGORY_PROMOTIONS" && HOME.test(`${e.subject} ${e.sender.domain}`),
   },
   {
     id: "investing",

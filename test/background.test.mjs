@@ -208,3 +208,21 @@ test("Stop ends a run, even one whose worker was recycled", async () => {
   await chromeApi.alarm("resumeJobs"); // nothing left to resume
   assert.equal((await chrome.storage.local.get("jobStatus")).jobStatus.running, false);
 });
+
+test("someone who edited their categories gets Home once, and can delete it", async () => {
+  const { getSettings } = await import("../src/settings.js");
+  const { DEFAULT_CATEGORIES } = await import("../src/categories.js");
+  const edited = DEFAULT_CATEGORIES.filter((c) => c.name !== "Home").map((c) => ({ ...c }));
+  edited[0].description = "My own words";
+  await chrome.storage.sync.remove("seenDefaults");
+  await chrome.storage.sync.set({ categories: edited });
+
+  const names = (await getSettings()).categories.map((c) => c.name);
+  assert.deepEqual(names.slice(0, 2), ["Money", "Home"], "added next to Money");
+  assert.equal(names.length, DEFAULT_CATEGORIES.length);
+  assert.equal((await getSettings()).categories[0].description, "My own words", "their edits are kept");
+
+  await chrome.storage.sync.set({ categories: edited }); // they delete Home in Settings
+  assert.ok(!(await getSettings()).categories.some((c) => c.name === "Home"), "a deleted Home stays deleted");
+  await chrome.storage.sync.remove("categories");
+});

@@ -96,3 +96,23 @@ test("usage log keeps one row per day per model, with cost from the model's pric
   assert.equal(formatCost(0.00421), "$0.0042");
   assert.equal(formatCost(12.3), "$12.30");
 });
+
+test("rent, lease and utility mail goes to Home, even from a sender learned as Money", () => {
+  const home = (from, subject, tab) => applyRules(email(from, subject, tab), names)?.label;
+  assert.equal(home("Maple Court <noreply@mapleportal.example>", "Your rent payment receipt"), "Home");
+  assert.equal(home("Maple Court <noreply@mapleportal.example>", "Time to renew your lease"), "Home");
+  assert.equal(home("Power Co <bills@powerco.example>", "Weekly electricity update: you used 7% less"), "Home");
+  assert.equal(home("City Water <billing@citywater.example>", "Your water bill is ready"), "Home");
+  assert.equal(home("Apartments Plus <deals@aptplus.example>", "Move-in specials this week", "CATEGORY_PROMOTIONS"), undefined);
+  assert.equal(home("Bank <alerts@bank.example>", "Your statement is ready"), "Money");
+
+  const model = createModel();
+  for (let i = 0; i < 3; i++) learn(model, email("Power Co <bills@powerco.example>", "Account update"), "Money");
+  assert.equal(predictLocal(model, email("Power Co <bills@powerco.example>", "Your electric bill is ready"), names, applyRules).label, "Home");
+});
+
+test("the Newsletters and Promotions definitions say where a salesy newsletter goes", () => {
+  const def = (n) => DEFAULT_CATEGORIES.find((c) => c.name === n).description;
+  assert.match(def("Promotions"), /newsletter/i);
+  assert.match(def("Newsletters"), /it is Promotions/);
+});

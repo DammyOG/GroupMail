@@ -211,7 +211,7 @@ $("add-cat").onclick = async () => {
 };
 
 $("reset-cats").onclick = async () => {
-  if (!(await confirmDialog("Reset categories?", "This puts back the 14 default categories and their descriptions.", "Reset"))) return;
+  if (!(await confirmDialog("Reset categories?", `This puts back the ${DEFAULT_CATEGORIES.length} default categories and their descriptions.`, "Reset"))) return;
   await resetCategories();
   settings.categories = structuredClone(DEFAULT_CATEGORIES);
   renderCategories();
