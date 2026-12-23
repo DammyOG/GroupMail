@@ -61,15 +61,11 @@ body {
 }
 
 .logo {
+  display: block;
   width: 30px;
   height: 30px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  display: grid;
-  place-items: center;
   flex: none;
 }
-.logo svg { width: 18px; height: 18px; }
 
 .btn {
   appearance: none;
