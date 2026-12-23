@@ -23,10 +23,12 @@ from that too.
 5. **Your fixes.** Move an email to another GroupMail label in Gmail and
    GroupMail picks that up (hourly, and on every *Sort now*).
 
-The default categories are Money, Investing, Orders & Receipts, Promotions,
-Newsletters, Career, School & Learning, Social, Accounts & Security,
-Travel, Events & Fun, Health & Insurance, Personal and Dev & Tech. You can
-rename, recolour, describe, add or remove them in Settings.
+The default categories are Money, Home, Investing, Orders & Receipts,
+Promotions, Newsletters, Career, School & Learning, Social, Accounts &
+Security, Travel, Events & Fun, Health & Insurance, Personal and Dev &
+Tech. Home covers rent, lease, landlord and utility mail. You can rename,
+recolour, describe, add or remove them in Settings; if you already edited
+your list, Home is added to it once, and stays gone if you delete it.
 
 ## How well it sorts
 

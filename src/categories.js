@@ -15,7 +15,14 @@ export const DEFAULT_CATEGORIES = [
     color: "#16a766",
     textColor: "#ffffff",
     description:
-      "My bank, cards, payments, transfers, Zelle, deposits, balances, statements, loans, bills, utilities, credit score alerts, taxes, invoices I pay.",
+      "My bank, cards, payments, transfers, Zelle, deposits, balances, statements, loans, bills, credit score alerts, taxes, invoices I pay. Rent and utility bills go to Home.",
+  },
+  {
+    name: "Home",
+    color: "#a46a21",
+    textColor: "#ffffff",
+    description:
+      "Where I live: rent and lease, renewals, my apartment or resident portal, landlord or property manager, maintenance requests, move-in and move-out, renters insurance, building pet screening, utilities (electric, gas, water, internet) and their usage reports.",
   },
   {
     name: "Investing",
@@ -36,14 +43,14 @@ export const DEFAULT_CATEGORIES = [
     color: "#ffad47",
     textColor: "#000000",
     description:
-      "Marketing: sales, discounts, coupons, deals, offers, card or loan offers, referral bonuses, product launches, giveaways, get-rich pitches, upsells from services I use.",
+      "Marketing whose main aim is to get me to buy, sign up or come back: sales, discounts, coupons, deals, offers, card or loan offers, referral bonuses, product launches, giveaways, get-rich pitches, upsells from services I use. A brand's \"newsletter\" that is mostly products, prices or a call to buy belongs here.",
   },
   {
     name: "Newsletters",
     color: "#a479e2",
     textColor: "#ffffff",
     description:
-      "Content I subscribed to read: digests, blogs, Substack, news, community or club updates, product changelogs, market commentary that is mainly content rather than a pitch.",
+      "Mail I read for its content: digests, blogs, Substack, news, community or club updates, product changelogs, market commentary. If most of it is products, prices or a call to buy, it is Promotions, even when it calls itself a newsletter.",
   },
   {
     name: "Career",
@@ -118,7 +125,13 @@ export const CATEGORY_PALETTE = [
   ["#a479e2", "#ffffff"], ["#fb4c2f", "#ffffff"], ["#f691b3", "#000000"],
   ["#43d692", "#000000"], ["#fad165", "#000000"], ["#285bac", "#ffffff"],
   ["#e07798", "#ffffff"], ["#6d9eeb", "#ffffff"], ["#666666", "#ffffff"],
+  ["#a46a21", "#ffffff"],
 ];
+
+// Default categories added after a release, so people who already edited
+// their category list still get them once (see settings.js). A category
+// listed here that the user later deletes stays deleted.
+export const ADDED_DEFAULTS = ["Home"];
 
 export function gmailLabelName(categoryName) {
   return `${LABEL_PREFIX}/${categoryName}`;

@@ -3,7 +3,7 @@
 // chrome.storage.local instead (see learning.js), because it is bigger and
 // never needs to leave this device.
 
-import { DEFAULT_CATEGORIES } from "./categories.js";
+import { ADDED_DEFAULTS, DEFAULT_CATEGORIES } from "./categories.js";
 import { OPENAI_MODELS, ANTHROPIC_MODELS } from "./aiClient.js";
 
 const DEFAULTS = {
@@ -27,7 +27,32 @@ export async function getSettings() {
   if (!Array.isArray(items.categories) || items.categories.length === 0) {
     items.categories = DEFAULT_CATEGORIES;
   }
+  await addNewDefaults(items);
   return items;
+}
+
+// Someone who edited their categories has the whole list saved, so a
+// default category added in a later release would never reach them. This
+// adds each such category once, next to where it sits in the defaults, and
+// remembers that it did, so deleting it in Settings keeps it deleted.
+async function addNewDefaults(items) {
+  const { categories: saved, seenDefaults = [] } = await chrome.storage.sync.get(["categories", "seenDefaults"]);
+  const unseen = ADDED_DEFAULTS.filter((name) => !seenDefaults.includes(name));
+  if (!unseen.length) return;
+  if (Array.isArray(saved) && saved.length) {
+    const list = [...saved];
+    for (const name of unseen) {
+      if (list.some((c) => c.name === name)) continue;
+      const index = DEFAULT_CATEGORIES.findIndex((c) => c.name === name);
+      const before = DEFAULT_CATEGORIES[index - 1]?.name;
+      const at = list.findIndex((c) => c.name === before);
+      list.splice(at === -1 ? list.length : at + 1, 0, DEFAULT_CATEGORIES[index]);
+    }
+    items.categories = list;
+    await chrome.storage.sync.set({ categories: list, seenDefaults: [...seenDefaults, ...unseen] });
+  } else {
+    await chrome.storage.sync.set({ seenDefaults: [...seenDefaults, ...unseen] });
+  }
 }
 
 export async function saveSettings(partial) {
